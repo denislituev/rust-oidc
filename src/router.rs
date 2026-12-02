@@ -6,21 +6,25 @@ use hyper::{Request, Response, body::Bytes};
 use tokio::sync::Mutex;
 
 use crate::auth_code::AuthorizationCodeStore;
-use crate::client::ClientStore;
+use crate::client::ClientRepository;
 use crate::config::ProviderConfig;
 use crate::crypto::KeyManager;
 use crate::session::SessionStore;
 use crate::user::UserStore;
 
-pub async fn handle_request<S: AuthorizationCodeStore>(
+pub async fn handle_request<R, S>(
     request: Request<impl hyper::body::Body>,
     key_manager: Arc<KeyManager>,
-    client_store: Arc<ClientStore>,
+    client_repository: Arc<R>,
     auth_code_store: Arc<S>,
     user_store: Arc<UserStore>,
     session_store: Arc<Mutex<SessionStore>>,
     config: Arc<ProviderConfig>,
-) -> Result<Response<Full<Bytes>>, Infallible> {
+) -> Result<Response<Full<Bytes>>, Infallible>
+where
+    R: ClientRepository,
+    S: AuthorizationCodeStore,
+{
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
 
@@ -45,7 +49,7 @@ pub async fn handle_request<S: AuthorizationCodeStore>(
                 request,
                 Arc::clone(&key_manager),
                 Arc::clone(&auth_code_store),
-                Arc::clone(&client_store),
+                Arc::clone(&client_repository),
                 Arc::clone(&config),
             )
             .await
@@ -62,7 +66,7 @@ pub async fn handle_request<S: AuthorizationCodeStore>(
         (&hyper::Method::GET, "/authorize") => {
             crate::handlers::authorize::handle(
                 request,
-                Arc::clone(&client_store),
+                Arc::clone(&client_repository),
                 Arc::clone(&auth_code_store),
                 Arc::clone(&user_store),
                 Arc::clone(&session_store),
@@ -90,7 +94,7 @@ pub async fn handle_request<S: AuthorizationCodeStore>(
 #[cfg(test)]
 mod tests {
     use super::handle_request;
-    use crate::client::{Client, ClientStore, TokenEndpointAuthMethod};
+    use crate::client::{Client, InMemoryClientRepository, TokenEndpointAuthMethod};
     use crate::crypto::{KeyManager, SigningKeyProvider};
     use crate::handlers::authorize::redirect_with_params;
     use crate::session::SessionStore;
@@ -108,7 +112,7 @@ mod tests {
 
     struct TestApp {
         key_manager: Arc<KeyManager>,
-        client_store: Arc<ClientStore>,
+        client_repository: Arc<InMemoryClientRepository>,
         auth_code_store: Arc<InMemoryAuthorizationCodeStore>,
         user_store: Arc<UserStore>,
         session_store: Arc<Mutex<SessionStore>>,
@@ -131,8 +135,8 @@ mod tests {
         ) -> Self {
             Self {
                 key_manager: Arc::new(KeyManager::new()),
-                client_store: Arc::new(
-                    ClientStore::new(vec![Client {
+                client_repository: Arc::new(
+                    InMemoryClientRepository::new(vec![Client {
                         client_id: "test-client".to_string(),
                         redirect_uris: vec!["http://localhost:3000/callback".to_string()],
                         grant_types,
@@ -159,7 +163,7 @@ mod tests {
             handle_request(
                 request,
                 Arc::clone(&self.key_manager),
-                Arc::clone(&self.client_store),
+                Arc::clone(&self.client_repository),
                 Arc::clone(&self.auth_code_store),
                 Arc::clone(&self.user_store),
                 Arc::clone(&self.session_store),

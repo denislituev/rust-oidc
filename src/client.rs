@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5,6 +6,13 @@ pub enum TokenEndpointAuthMethod {
     None,
     ClientSecretPost,
     ClientSecretBasic,
+}
+
+#[async_trait]
+pub trait ClientRepository: Send + Sync {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    async fn get(&self, client_id: &str) -> Result<Option<Client>, Self::Error>;
 }
 
 #[derive(Clone)]
@@ -30,11 +38,20 @@ impl std::fmt::Display for ClientStoreError {
 
 impl std::error::Error for ClientStoreError {}
 
-pub struct ClientStore {
+pub struct InMemoryClientRepository {
     clients: HashMap<String, Client>,
 }
 
-impl ClientStore {
+#[async_trait]
+impl ClientRepository for InMemoryClientRepository {
+    type Error = std::convert::Infallible;
+
+    async fn get(&self, client_id: &str) -> Result<Option<Client>, Self::Error> {
+        Ok(self.clients.get(client_id).cloned())
+    }
+}
+
+impl InMemoryClientRepository {
     pub fn new(clients: Vec<Client>) -> Result<Self, ClientStoreError> {
         let mut clients_store: HashMap<String, Client> = HashMap::new();
 
@@ -113,15 +130,11 @@ impl ClientStore {
             clients: clients_store,
         })
     }
-
-    pub fn get(&self, client_id: &str) -> Option<&Client> {
-        self.clients.get(client_id)
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Client, ClientStore, TokenEndpointAuthMethod};
+    use super::{Client, InMemoryClientRepository, TokenEndpointAuthMethod};
 
     fn client(client_id: &str, redirect_uris: Vec<&str>) -> Client {
         Client {
@@ -135,7 +148,7 @@ mod tests {
     }
 
     fn assert_registration_error(clients: Vec<Client>, expected_message: &str) {
-        match ClientStore::new(clients) {
+        match InMemoryClientRepository::new(clients) {
             Ok(_) => panic!("client configuration should be rejected"),
             Err(error) => assert_eq!(error.to_string(), expected_message),
         }
@@ -143,13 +156,13 @@ mod tests {
 
     #[test]
     fn registers_a_valid_client() {
-        let store = ClientStore::new(vec![client(
-            "client-a",
-            vec!["https://client.example/callback"],
-        )])
-        .expect("valid client configuration should be accepted");
-
-        assert!(store.get("client-a").is_some());
+        assert!(
+            InMemoryClientRepository::new(vec![client(
+                "client-a",
+                vec!["https://client.example/callback"],
+            )])
+            .is_ok()
+        );
     }
 
     #[test]

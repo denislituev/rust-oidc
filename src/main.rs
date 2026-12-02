@@ -15,7 +15,7 @@ mod session;
 mod user;
 use crypto::KeyManager;
 
-use crate::client::{Client, ClientStore, TokenEndpointAuthMethod};
+use crate::client::{Client, InMemoryClientRepository, TokenEndpointAuthMethod};
 use crate::config::ProviderConfig;
 
 #[tokio::main]
@@ -25,8 +25,8 @@ async fn main() {
     let addr = SocketAddr::from(([127, 0, 0, 1], 8080));
     println!("Hello, world! {}", addr);
 
-    let client_store = Arc::new(
-        ClientStore::new(vec![Client {
+    let client_repository = Arc::new(
+        InMemoryClientRepository::new(vec![Client {
             client_id: "test-client".to_string(),
             redirect_uris: vec!["http://localhost:3000/callback".to_string()],
             grant_types: vec!["authorization_code".to_string()],
@@ -50,7 +50,7 @@ async fn main() {
 
         let io = TokioIo::new(stream);
         let key_manager = Arc::clone(&key_manager);
-        let client_store = Arc::clone(&client_store);
+        let client_repository = Arc::clone(&client_repository);
         let auth_code_store = Arc::clone(&auth_code_store);
         let user_store = Arc::clone(&user_store);
         let session_store = Arc::clone(&session_store);
@@ -63,7 +63,7 @@ async fn main() {
                         router::handle_request(
                             request,
                             Arc::clone(&key_manager),
-                            Arc::clone(&client_store),
+                            Arc::clone(&client_repository),
                             Arc::clone(&auth_code_store),
                             Arc::clone(&user_store),
                             Arc::clone(&session_store),

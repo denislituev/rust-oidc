@@ -1,8 +1,8 @@
 use std::convert::Infallible;
 use std::sync::Arc;
 
-use crate::ClientStore;
 use crate::auth_code::{AuthorizationCodeRedemption, AuthorizationCodeStore};
+use crate::client::ClientRepository;
 use crate::config::ProviderConfig;
 use http_body_util::{BodyExt, Full};
 use hyper::{Request, Response, body::Bytes};
@@ -44,13 +44,18 @@ fn basic_auth_error_response() -> Result<Response<Full<Bytes>>, Infallible> {
     Ok(response)
 }
 
-pub async fn handle<S: AuthorizationCodeStore, K: SigningKeyProvider>(
+pub async fn handle<S, K, R>(
     request: Request<impl hyper::body::Body>,
     key_manager: Arc<K>,
     auth_code_store: Arc<S>,
-    client_store: Arc<ClientStore>,
+    client_repository: Arc<R>,
     config: Arc<ProviderConfig>,
-) -> Result<Response<Full<Bytes>>, Infallible> {
+) -> Result<Response<Full<Bytes>>, Infallible>
+where
+    S: AuthorizationCodeStore,
+    K: SigningKeyProvider,
+    R: ClientRepository,
+{
     let authorization_header = request
         .headers()
         .get(hyper::header::AUTHORIZATION)
@@ -116,16 +121,23 @@ pub async fn handle<S: AuthorizationCodeStore, K: SigningKeyProvider>(
         }
     };
 
-    let Some(client) = client_store.get(client_id) else {
-        if basic_credentials.is_some() {
-            return basic_auth_error_response();
-        }
+    let client = match client_repository.get(client_id).await {
+        Ok(Some(client)) => client,
+        Ok(None) => {
+            if basic_credentials.is_some() {
+                return basic_auth_error_response();
+            }
 
-        return error_response(hyper::StatusCode::BAD_REQUEST, "invalid_client");
+            return error_response(hyper::StatusCode::BAD_REQUEST, "invalid_client");
+        }
+        Err(error) => {
+            eprintln!("Client repository failure: {error}");
+            return error_response(hyper::StatusCode::INTERNAL_SERVER_ERROR, "server_error");
+        }
     };
 
     match token_service::authenticate_client(
-        client,
+        &client,
         token_request.client_id.as_deref(),
         token_request.client_secret.as_deref(),
         basic_credentials.as_ref(),

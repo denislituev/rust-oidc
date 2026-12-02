@@ -8,3 +8,8 @@ pub mod discovery;
 pub mod interaction;
 pub mod jwks;
 pub mod token;
+
+mod provider;
+
+pub use config::ProviderConfig;
+// pub use provider::OidcProvider;

@@ -7,7 +7,7 @@ use tokio::sync::Mutex;
 
 use crate::auth_code::{self, AuthorizationCodeStore};
 use crate::authorize;
-use crate::client::ClientStore;
+use crate::client::ClientRepository;
 use crate::config::ProviderConfig;
 use crate::session::{self, SessionStore};
 use crate::token;
@@ -64,14 +64,18 @@ pub(crate) fn authorization_error_redirect(
     redirect_with_params(redirect_uri, &params)
 }
 
-pub async fn handle<S: AuthorizationCodeStore>(
+pub async fn handle<R, S>(
     request: Request<impl hyper::body::Body>,
-    client_store: Arc<ClientStore>,
+    client_repository: Arc<R>,
     auth_code_store: Arc<S>,
     user_store: Arc<UserStore>,
     session_store: Arc<Mutex<SessionStore>>,
     config: Arc<ProviderConfig>,
-) -> Result<Response<Full<Bytes>>, Infallible> {
+) -> Result<Response<Full<Bytes>>, Infallible>
+where
+    R: ClientRepository,
+    S: AuthorizationCodeStore,
+{
     let Some(query) = request.uri().query() else {
         return Ok(Response::builder()
             .status(400)
@@ -83,11 +87,22 @@ pub async fn handle<S: AuthorizationCodeStore>(
         Ok(authorize_request) => {
             println!("{:?}", authorize_request);
 
-            let Some(client) = client_store.get(&authorize_request.client_id) else {
-                return Ok(Response::builder()
-                    .status(400)
-                    .body(Full::new(Bytes::from("Unknown client_id")))
-                    .unwrap());
+            let client = match client_repository.get(&authorize_request.client_id).await {
+                Ok(Some(client)) => client,
+                Ok(None) => {
+                    return Ok(Response::builder()
+                        .status(400)
+                        .body(Full::new(Bytes::from("Unknown client_id")))
+                        .unwrap());
+                }
+                Err(error) => {
+                    eprintln!("Client repository failure: {error}");
+
+                    return Ok(Response::builder()
+                        .status(500)
+                        .body(Full::new(Bytes::from("Could not retrieve client")))
+                        .unwrap());
+                }
             };
             if !client
                 .redirect_uris
@@ -111,7 +126,7 @@ pub async fn handle<S: AuthorizationCodeStore>(
                 }
             };
 
-            if let Err(error) = authorize::validate_for_client(&validated_request, client) {
+            if let Err(error) = authorize::validate_for_client(&validated_request, &client) {
                 return authorization_error_redirect(
                     &validated_request.redirect_uri,
                     error.oauth_code(),
