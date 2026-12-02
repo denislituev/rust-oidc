@@ -1,1 +1,1 @@
-# tiny-oidc
+# rust-oidc

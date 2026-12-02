@@ -1,0 +1,144 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+use subtle::ConstantTimeEq;
+
+use super::{InteractionId, InteractionStore, InteractionStoreError, PendingInteraction};
+
+/// In-memory interaction storage for tests and single-process deployments.
+#[derive(Default)]
+pub struct InMemoryInteractionStore {
+    interactions: Mutex<HashMap<InteractionId, PendingInteraction>>,
+}
+
+impl InMemoryInteractionStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl InteractionStore for InMemoryInteractionStore {
+    fn insert(&self, interaction: PendingInteraction) -> Result<(), InteractionStoreError> {
+        let mut interactions = self
+            .interactions
+            .lock()
+            .map_err(|_| InteractionStoreError::new("interaction store lock was poisoned"))?;
+
+        if interactions.contains_key(&interaction.id) {
+            return Err(InteractionStoreError::new("interaction ID already exists"));
+        }
+
+        interactions.insert(interaction.id.clone(), interaction);
+        Ok(())
+    }
+
+    fn consume(
+        &self,
+        id: &InteractionId,
+        browser_binding_hash: &[u8; 32],
+        now: u64,
+    ) -> Result<Option<PendingInteraction>, InteractionStoreError> {
+        let mut interactions = self
+            .interactions
+            .lock()
+            .map_err(|_| InteractionStoreError::new("interaction store lock was poisoned"))?;
+
+        let Some((expires_at, stored_hash)) = interactions
+            .get(id)
+            .map(|interaction| (interaction.expires_at, interaction.browser_binding_hash))
+        else {
+            return Ok(None);
+        };
+
+        if expires_at <= now {
+            interactions.remove(id);
+            return Ok(None);
+        }
+
+        let binding_matches = bool::from(stored_hash.ct_eq(browser_binding_hash));
+
+        if !binding_matches {
+            return Ok(None);
+        }
+
+        Ok(interactions.remove(id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InMemoryInteractionStore;
+    use crate::authorize::AuthorizeRequest;
+    use crate::interaction::{
+        InteractionId, InteractionKind, InteractionStore, PendingInteraction,
+    };
+
+    fn pending_interaction(expires_at: u64) -> PendingInteraction {
+        PendingInteraction {
+            id: InteractionId::generate(),
+            kind: InteractionKind::Login,
+            request: AuthorizeRequest {
+                response_type: "code".to_string(),
+                client_id: "test-client".to_string(),
+                redirect_uri: "https://client.example/callback".to_string(),
+                scope: "openid".to_string(),
+                state: None,
+                nonce: None,
+                prompt: None,
+                code_challenge: Some("challenge".to_string()),
+                code_challenge_method: Some("S256".to_string()),
+            },
+            browser_binding_hash: [1_u8; 32],
+            expires_at,
+        }
+    }
+
+    #[test]
+    fn consumes_a_non_expired_interaction_only_once() {
+        let store = InMemoryInteractionStore::new();
+        let interaction = pending_interaction(200);
+        let id = interaction.id.clone();
+
+        store.insert(interaction).unwrap();
+
+        let consumed = store.consume(&id, &[1_u8; 32], 199).unwrap();
+        assert!(consumed.is_some());
+        assert!(store.consume(&id, &[1_u8; 32], 199).unwrap().is_none());
+    }
+
+    #[test]
+    fn expired_interaction_is_removed_and_not_returned() {
+        let store = InMemoryInteractionStore::new();
+        let interaction = pending_interaction(200);
+        let id = interaction.id.clone();
+
+        store.insert(interaction).unwrap();
+
+        assert!(store.consume(&id, &[1_u8; 32], 200).unwrap().is_none());
+        assert!(store.consume(&id, &[1_u8; 32], 199).unwrap().is_none());
+    }
+
+    #[test]
+    fn wrong_binding_hash_does_not_consume_interaction() {
+        let store = InMemoryInteractionStore::new();
+        let interaction = pending_interaction(200);
+        let id = interaction.id.clone();
+
+        store.insert(interaction).unwrap();
+
+        assert!(store.consume(&id, &[2_u8; 32], 199).unwrap().is_none());
+        assert!(store.consume(&id, &[1_u8; 32], 199).unwrap().is_some());
+    }
+
+    #[test]
+    fn rejects_duplicate_interaction_ids() {
+        let store = InMemoryInteractionStore::new();
+        let interaction = pending_interaction(200);
+        let duplicate = PendingInteraction {
+            id: interaction.id.clone(),
+            ..pending_interaction(200)
+        };
+
+        store.insert(interaction).unwrap();
+        assert!(store.insert(duplicate).is_err());
+    }
+}

@@ -1,0 +1,108 @@
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use rsa::signature::{SignatureEncoding, Signer};
+use rsa::traits::PublicKeyParts;
+
+use crate::jwks::{Jwk, Jwks};
+use async_trait::async_trait;
+
+use super::{KeyManager, KeyManagerError, SigningKeyProvider};
+
+fn encode_base64url(value: &rsa::BigUint) -> String {
+    URL_SAFE_NO_PAD.encode(value.to_bytes_be())
+}
+
+#[async_trait]
+impl SigningKeyProvider for KeyManager {
+    type Error = KeyManagerError;
+
+    async fn active_key_id(&self) -> Result<String, Self::Error> {
+        Ok(self.kid.clone())
+    }
+
+    async fn sign_rs256(&self, key_id: &str, signing_input: &[u8]) -> Result<Vec<u8>, Self::Error> {
+        if key_id != self.kid {
+            return Err(KeyManagerError::UnknownKeyId);
+        }
+
+        let signature = self
+            .signing_key
+            .try_sign(signing_input)
+            .map_err(KeyManagerError::Sign)?;
+
+        Ok(signature.to_vec())
+    }
+
+    async fn jwks(&self) -> Result<Jwks, Self::Error> {
+        Ok(Jwks {
+            keys: vec![Jwk {
+                kty: "RSA".to_string(),
+                alg: "RS256".to_string(),
+                use_: "sig".to_string(),
+                kid: self.kid.clone(),
+                n: encode_base64url(self.public_key.n()),
+                e: encode_base64url(self.public_key.e()),
+            }],
+        })
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+    use rsa::pkcs1v15::{Signature, VerifyingKey};
+    use rsa::signature::Verifier;
+    use rsa::{BigUint, RsaPublicKey};
+    use sha2::Sha256;
+
+    fn signing_input() -> Vec<u8> {
+        b"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InRpbnktb2lkYy1rZXktMSJ9.eyJzdWIiOiJ1c2VyLTEifQ"
+            .to_vec()
+    }
+
+    #[tokio::test]
+    async fn active_key_id_matches_the_kid_published_in_jwks() {
+        let manager = KeyManager::new();
+
+        let active_key_id = manager.active_key_id().await.unwrap();
+        let jwks = manager.jwks().await.unwrap();
+
+        assert_eq!(jwks.keys.len(), 1);
+        assert_eq!(jwks.keys[0].kid, active_key_id);
+        assert_eq!(jwks.keys[0].kty, "RSA");
+        assert_eq!(jwks.keys[0].alg, "RS256");
+        assert_eq!(jwks.keys[0].use_, "sig");
+    }
+
+    #[tokio::test]
+    async fn sign_rs256_rejects_an_unknown_key_id() {
+        let manager = KeyManager::new();
+
+        let error = manager
+            .sign_rs256("other-key", &signing_input())
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, KeyManagerError::UnknownKeyId));
+    }
+
+    #[tokio::test]
+    async fn signature_verifies_with_the_public_key_published_in_jwks() {
+        let manager = KeyManager::new();
+        let signing_input = signing_input();
+        let key_id = manager.active_key_id().await.unwrap();
+
+        let signature = manager.sign_rs256(&key_id, &signing_input).await.unwrap();
+
+        let jwks = manager.jwks().await.unwrap();
+        let published_key = &jwks.keys[0];
+        let n = BigUint::from_bytes_be(&URL_SAFE_NO_PAD.decode(&published_key.n).unwrap());
+        let e = BigUint::from_bytes_be(&URL_SAFE_NO_PAD.decode(&published_key.e).unwrap());
+        let verifying_key = VerifyingKey::<Sha256>::new(RsaPublicKey::new(n, e).unwrap());
+        let signature = Signature::try_from(&signature[..])
+            .expect("RS256 signature length should match the 2048-bit key");
+
+        verifying_key
+            .verify(&signing_input, &signature)
+            .expect("RS256 signature should verify with the published public key");
+    }
+}

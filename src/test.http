@@ -1,0 +1,103 @@
+@baseUrl = http://127.0.0.1:8080
+@clientId = test-client
+@redirectUri = http://localhost:3000/callback
+
+# Тестовая PKCE-пара. Не использовать в реальных приложениях.
+@codeVerifier = tiny-oidc-test-verifier-12345678901234567890
+@codeChallenge = LXMcH-YVUrcNGf8HNqw_8iLMkKdhaeRMs0kzSrgwtNg
+
+
+### 1. Login: получить сессию
+
+POST {{baseUrl}}/login
+Content-Type: application/x-www-form-urlencoded
+
+username=test-user&password=test-password
+
+> {%
+    client.test("Login successful", function () {
+        client.assert(response.status === 200, "Expected HTTP 200");
+    });
+
+    const cookie = response.headers.valueOf("Set-Cookie");
+    const match = cookie && cookie.match(/session_id=([^;]+)/);
+
+    client.test("Session cookie returned", function () {
+        client.assert(match !== null && match !== undefined,
+            "Expected session_id cookie");
+    });
+
+    if (match) {
+        client.global.set("session_id", match[1]);
+    }
+%}
+
+
+### 2. Authorize: получить authorization code
+
+# @no-redirect
+GET {{baseUrl}}/authorize?response_type=code&client_id={{clientId}}&redirect_uri={{redirectUri}}&scope=openid&code_challenge={{codeChallenge}}&code_challenge_method=S256&nonce=test-nonce
+Cookie: session_id={{session_id}}
+
+> {%
+    client.test("Authorization redirects", function () {
+        client.assert(response.status === 302, "Expected HTTP 302");
+    });
+
+    const location = response.headers.valueOf("Location");
+    const code = location
+        ? new URL(location).searchParams.get("code")
+        : null;
+
+    client.test("Authorization code returned", function () {
+        client.assert(!!code, "Expected authorization code in Location");
+    });
+
+    if (code) {
+        client.global.set("authorization_code", code);
+    }
+%}
+
+
+### 3. Token: обменять код на JWT
+
+POST {{baseUrl}}/token
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=authorization_code&code={{authorization_code}}&redirect_uri={{redirectUri}}&client_id={{clientId}}&code_verifier={{codeVerifier}}
+
+> {%
+    client.test("Token exchange successful", function () {
+        client.assert(response.status === 200, "Expected HTTP 200");
+    });
+
+    client.test("Both tokens returned", function () {
+        client.assert(!!response.body.access_token,
+            "Missing access_token");
+        client.assert(!!response.body.id_token,
+            "Missing id_token");
+        client.assert(response.body.token_type === "Bearer",
+            "Expected Bearer token");
+        client.assert(response.body.expires_in === 3600,
+            "Unexpected token lifetime");
+    });
+
+    if (response.body.access_token) {
+        client.global.set("access_token", response.body.access_token);
+    }
+%}
+
+
+### 4. Reuse authorization code: ожидаем отказ
+
+POST {{baseUrl}}/token
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=authorization_code&code={{authorization_code}}&redirect_uri={{redirectUri}}&client_id={{clientId}}&code_verifier={{codeVerifier}}
+
+> {%
+    client.test("Authorization code cannot be reused", function () {
+        client.assert(response.status === 400,
+            "Expected HTTP 400 for reused authorization code");
+    });
+%}
