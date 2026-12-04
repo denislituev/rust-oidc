@@ -1,13 +1,13 @@
 use async_trait::async_trait;
 
+use crate::BoxError;
+
 pub struct UserClaims {
     pub claims: serde_json::Map<String, serde_json::Value>,
 }
 
 #[async_trait]
 pub trait UserClaimsProvider: Send + Sync {
-    type Error: std::error::Error + Send + Sync + 'static;
-
     /// Returns profile claims for the given subject.
     ///
     /// `None` means the subject is unknown; the library answers the UserInfo
@@ -20,7 +20,7 @@ pub trait UserClaimsProvider: Send + Sync {
         &self,
         subject: &str,
         requested_claims: &[String],
-    ) -> Result<Option<UserClaims>, Self::Error>;
+    ) -> Result<Option<UserClaims>, BoxError>;
 }
 
 pub fn requested_claims_for_scopes(scopes: &str) -> Vec<String> {

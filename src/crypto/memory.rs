@@ -1,9 +1,10 @@
+use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rsa::signature::{SignatureEncoding, Signer};
 use rsa::traits::PublicKeyParts;
 
+use crate::BoxError;
 use crate::jwks::{Jwk, Jwks};
-use async_trait::async_trait;
 
 use super::{KeyManager, KeyManagerError, SigningKeyProvider};
 
@@ -13,26 +14,24 @@ fn encode_base64url(value: &rsa::BigUint) -> String {
 
 #[async_trait]
 impl SigningKeyProvider for KeyManager {
-    type Error = KeyManagerError;
-
-    async fn active_key_id(&self) -> Result<String, Self::Error> {
+    async fn active_key_id(&self) -> Result<String, BoxError> {
         Ok(self.kid.clone())
     }
 
-    async fn sign_rs256(&self, key_id: &str, signing_input: &[u8]) -> Result<Vec<u8>, Self::Error> {
+    async fn sign_rs256(&self, key_id: &str, signing_input: &[u8]) -> Result<Vec<u8>, BoxError> {
         if key_id != self.kid {
-            return Err(KeyManagerError::UnknownKeyId);
+            return Err(Box::new(KeyManagerError::UnknownKeyId));
         }
 
         let signature = self
             .signing_key
             .try_sign(signing_input)
-            .map_err(KeyManagerError::Sign)?;
+            .map_err(|error| Box::new(KeyManagerError::Sign(error)) as crate::BoxError)?;
 
         Ok(signature.to_vec())
     }
 
-    async fn jwks(&self) -> Result<Jwks, Self::Error> {
+    async fn jwks(&self) -> Result<Jwks, BoxError> {
         Ok(Jwks {
             keys: vec![Jwk {
                 kty: "RSA".to_string(),

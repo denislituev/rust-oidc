@@ -4,9 +4,9 @@ use password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use rand::rngs::OsRng;
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::convert::Infallible;
 
 use crate::claims::{UserClaims, UserClaimsProvider};
+use rust_oidc::BoxError;
 
 #[derive(Debug, Deserialize)]
 pub struct LoginRequest {
@@ -66,13 +66,11 @@ impl UserStore {
 
 #[async_trait]
 impl UserClaimsProvider for UserStore {
-    type Error = Infallible;
-
     async fn claims_for(
         &self,
         subject: &str,
         requested_claims: &[String],
-    ) -> Result<Option<UserClaims>, Self::Error> {
+    ) -> Result<Option<UserClaims>, BoxError> {
         let Some(user) = self.users.get(subject) else {
             return Ok(None);
         };

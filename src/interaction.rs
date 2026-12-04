@@ -92,12 +92,12 @@ pub trait InteractionStore: Send + Sync {
 }
 
 /// Creates and resumes authorization interactions using the configured store.
-pub struct InteractionManager<S> {
+pub struct InteractionManager<S: ?Sized> {
     store: Arc<S>,
     lifetime_seconds: u64,
 }
 
-impl<S: InteractionStore> InteractionManager<S> {
+impl<S: InteractionStore + ?Sized> InteractionManager<S> {
     pub fn new(store: Arc<S>, lifetime_seconds: u64) -> Result<Self, InteractionStoreError> {
         if lifetime_seconds == 0 {
             return Err(InteractionStoreError::new(

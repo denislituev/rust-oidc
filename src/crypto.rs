@@ -1,24 +1,22 @@
 use async_trait::async_trait;
 use rand::rngs::OsRng;
-
+use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::EncodePublicKey;
 use rsa::{RsaPrivateKey, RsaPublicKey};
+use sha2::Sha256;
 use std::fmt::{Display, Formatter};
 
+use crate::BoxError;
 use crate::jwks::Jwks;
-use rsa::pkcs1v15::SigningKey;
-use sha2::Sha256;
 
 pub mod memory;
 
 #[async_trait]
 pub trait SigningKeyProvider: Send + Sync {
-    type Error: std::error::Error + Send + Sync + 'static;
-
     /// Returns the `kid` of the key that should sign new tokens.
     ///
     /// The returned `kid` must identify a key that is present in [`Self::jwks`].
-    async fn active_key_id(&self) -> Result<String, Self::Error>;
+    async fn active_key_id(&self) -> Result<String, BoxError>;
 
     /// Signs `signing_input` with RS256 and returns the raw signature bytes.
     ///
@@ -28,7 +26,7 @@ pub trait SigningKeyProvider: Send + Sync {
     /// hash `signing_input` with SHA-256 and sign the digest. The returned
     /// bytes are the raw signature; the library base64url-encodes them and
     /// assembles the final JWT.
-    async fn sign_rs256(&self, key_id: &str, signing_input: &[u8]) -> Result<Vec<u8>, Self::Error>;
+    async fn sign_rs256(&self, key_id: &str, signing_input: &[u8]) -> Result<Vec<u8>, BoxError>;
 
     /// Returns every public signing key that can validate a still-valid token.
     ///
@@ -36,7 +34,7 @@ pub trait SigningKeyProvider: Send + Sync {
     /// A key retired from signing stays published here while tokens signed
     /// by it may still be valid. The provider must also keep signing with an
     /// explicit `key_id` for that grace period after rotation.
-    async fn jwks(&self) -> Result<Jwks, Self::Error>;
+    async fn jwks(&self) -> Result<Jwks, BoxError>;
 }
 
 #[derive(Debug)]

@@ -6,6 +6,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use crate::BoxError;
+
 use super::{
     AuthorizationCode, AuthorizationCodeRedemption, AuthorizationCodeStore, AuthorizationGrant,
 };
@@ -35,13 +37,11 @@ impl InMemoryAuthorizationCodeStore {
 
 #[async_trait]
 impl AuthorizationCodeStore for InMemoryAuthorizationCodeStore {
-    type Error = InMemoryAuthorizationCodeStoreError;
-
-    async fn save(&self, authorization_code: AuthorizationCode) -> Result<(), Self::Error> {
+    async fn save(&self, authorization_code: AuthorizationCode) -> Result<(), BoxError> {
         let mut codes = self
             .codes
             .lock()
-            .map_err(|_| InMemoryAuthorizationCodeStoreError)?;
+            .map_err(|_| Box::new(InMemoryAuthorizationCodeStoreError))?;
 
         codes.insert(authorization_code.code.clone(), authorization_code);
 
@@ -52,11 +52,11 @@ impl AuthorizationCodeStore for InMemoryAuthorizationCodeStore {
         &self,
         redemption: &AuthorizationCodeRedemption,
         now: u64,
-    ) -> Result<Option<AuthorizationGrant>, Self::Error> {
+    ) -> Result<Option<AuthorizationGrant>, BoxError> {
         let mut codes = self
             .codes
             .lock()
-            .map_err(|_| InMemoryAuthorizationCodeStoreError)?;
+            .map_err(|_| Box::new(InMemoryAuthorizationCodeStoreError))?;
 
         let Some(authorization_code) = codes.get(&redemption.code) else {
             return Ok(None);

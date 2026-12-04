@@ -1,6 +1,8 @@
 use async_trait::async_trait;
 use std::collections::{HashMap, HashSet};
 
+use crate::BoxError;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenEndpointAuthMethod {
     None,
@@ -10,9 +12,7 @@ pub enum TokenEndpointAuthMethod {
 
 #[async_trait]
 pub trait ClientRepository: Send + Sync {
-    type Error: std::error::Error + Send + Sync + 'static;
-
-    async fn get(&self, client_id: &str) -> Result<Option<Client>, Self::Error>;
+    async fn get(&self, client_id: &str) -> Result<Option<Client>, BoxError>;
 }
 
 #[derive(Clone)]
@@ -44,9 +44,7 @@ pub struct InMemoryClientRepository {
 
 #[async_trait]
 impl ClientRepository for InMemoryClientRepository {
-    type Error = std::convert::Infallible;
-
-    async fn get(&self, client_id: &str) -> Result<Option<Client>, Self::Error> {
+    async fn get(&self, client_id: &str) -> Result<Option<Client>, BoxError> {
         Ok(self.clients.get(client_id).cloned())
     }
 }

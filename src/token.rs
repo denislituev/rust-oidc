@@ -25,7 +25,7 @@ pub enum ClientAuthenticationError {
     BasicAuthenticationFailed,
 }
 
-async fn sign_jwt<K: SigningKeyProvider, T: Serialize>(
+async fn sign_jwt<K: SigningKeyProvider + ?Sized, T: Serialize>(
     key_provider: &K,
     claims: &T,
 ) -> Result<String, TokenError> {
@@ -247,7 +247,7 @@ pub async fn generate_id_token<K: SigningKeyProvider>(
     sign_jwt(key_provider, &claims).await
 }
 
-pub async fn generate_access_token<K: SigningKeyProvider>(
+pub async fn generate_access_token<K: SigningKeyProvider + ?Sized>(
     key_provider: &K,
     client_id: &str,
     subject: &str,

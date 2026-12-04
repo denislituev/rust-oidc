@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::{RngCore, rngs::OsRng};
 
+use crate::BoxError;
 use crate::authorize::{self, ValidatedAuthorizeRequest};
 
 #[derive(Debug)]
@@ -39,9 +40,7 @@ pub struct AuthorizationGrant {
 
 #[async_trait]
 pub trait AuthorizationCodeStore: Send + Sync {
-    type Error: std::error::Error + Send + Sync + 'static;
-
-    async fn save(&self, authorization_code: AuthorizationCode) -> Result<(), Self::Error>;
+    async fn save(&self, authorization_code: AuthorizationCode) -> Result<(), BoxError>;
 
     /// Atomically attempts to exchange an authorization code for its grant.
     ///
@@ -59,7 +58,7 @@ pub trait AuthorizationCodeStore: Send + Sync {
         &self,
         redemption: &AuthorizationCodeRedemption,
         now: u64,
-    ) -> Result<Option<AuthorizationGrant>, Self::Error>;
+    ) -> Result<Option<AuthorizationGrant>, BoxError>;
 }
 
 pub fn issue(
