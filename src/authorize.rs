@@ -1,6 +1,7 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 
+#[derive(Debug)]
 pub enum AuthorizationError {
     InvalidRequest,
     UnsupportedResponseType,
@@ -18,6 +19,14 @@ impl AuthorizationError {
         }
     }
 }
+
+impl std::fmt::Display for AuthorizationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.oauth_code())
+    }
+}
+
+impl std::error::Error for AuthorizationError {}
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct AuthorizeRequest {
@@ -104,6 +113,14 @@ pub fn validate_for_client(
     request: &ValidatedAuthorizeRequest,
     client: &crate::client::Client,
 ) -> Result<(), AuthorizationError> {
+    if !client
+        .redirect_uris
+        .iter()
+        .any(|uri| uri == &request.redirect_uri)
+    {
+        return Err(AuthorizationError::InvalidRequest);
+    }
+
     if !client
         .grant_types
         .iter()
@@ -225,6 +242,18 @@ mod tests {
         let error = validate_for_client(&request, &client).unwrap_err();
 
         assert_eq!(error.oauth_code(), "invalid_scope");
+    }
+
+    #[test]
+    fn validate_for_client_rejects_unregistered_redirect_uri() {
+        let mut request = validated_authorize_request();
+        request.redirect_uri = "https://attacker.example/callback".to_string();
+
+        let client = registered_client(vec!["authorization_code"], vec!["openid", "profile"]);
+
+        let error = validate_for_client(&request, &client).unwrap_err();
+
+        assert_eq!(error.oauth_code(), "invalid_request");
     }
 
     #[test]
