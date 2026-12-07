@@ -67,7 +67,7 @@ impl InteractionStore for InMemoryInteractionStore {
 #[cfg(test)]
 mod tests {
     use super::InMemoryInteractionStore;
-    use crate::authorize::AuthorizeRequest;
+    use crate::authorize::ValidatedAuthorizeRequest;
     use crate::interaction::{
         InteractionId, InteractionKind, InteractionStore, PendingInteraction,
     };
@@ -76,7 +76,7 @@ mod tests {
         PendingInteraction {
             id: InteractionId::generate(),
             kind: InteractionKind::Login,
-            request: AuthorizeRequest {
+            request: ValidatedAuthorizeRequest {
                 response_type: "code".to_string(),
                 client_id: "test-client".to_string(),
                 redirect_uri: "https://client.example/callback".to_string(),
@@ -84,8 +84,7 @@ mod tests {
                 state: None,
                 nonce: None,
                 prompt: None,
-                code_challenge: Some("challenge".to_string()),
-                code_challenge_method: Some("S256".to_string()),
+                code_challenge: "challenge".to_string(),
             },
             browser_binding_hash: [1_u8; 32],
             expires_at,

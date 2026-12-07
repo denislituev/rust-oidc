@@ -8,7 +8,10 @@ use crate::client::ClientRepository;
 use crate::config::ProviderConfig;
 use crate::crypto::SigningKeyProvider;
 use crate::discovery::{self, ProviderMetadata};
-use crate::interaction::InteractionStore;
+use crate::interaction::{
+    InteractionKind, InteractionManager, InteractionRequired, InteractionStore,
+    InteractionStoreError, PendingInteraction,
+};
 use crate::jwks::Jwks;
 
 pub struct OidcProvider {
@@ -72,6 +75,36 @@ impl OidcProvider {
             .map_err(AuthorizeError::InvalidRequest)?;
 
         Ok(validated)
+    }
+
+    /// Starts an interaction for a validated authorization request.
+    pub fn begin_interaction(
+        &self,
+        request: ValidatedAuthorizeRequest,
+        kind: InteractionKind,
+        now: u64,
+    ) -> Result<InteractionRequired, InteractionStoreError> {
+        let manager = InteractionManager::new(
+            Arc::clone(&self.interactions),
+            self.config.interaction_lifetime_seconds,
+        )?;
+
+        manager.begin(request, kind, now)
+    }
+
+    /// Resumes and consumes a pending interaction.
+    pub fn resume_interaction(
+        &self,
+        id: &str,
+        browser_binding: &str,
+        now: u64,
+    ) -> Result<Option<PendingInteraction>, InteractionStoreError> {
+        let manager = InteractionManager::new(
+            Arc::clone(&self.interactions),
+            self.config.interaction_lifetime_seconds,
+        )?;
+
+        manager.resume(id, browser_binding, now)
     }
 }
 

@@ -3,6 +3,7 @@ use std::fmt;
 const DEFAULT_AUTHORIZATION_CODE_LIFETIME_SECONDS: u64 = 600;
 const DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS: u64 = 3600;
 const DEFAULT_ID_TOKEN_LIFETIME_SECONDS: u64 = 3600;
+const DEFAULT_INTERACTION_LIFETIME_SECONDS: u64 = 600;
 
 pub struct ProviderConfig {
     pub issuer: String,
@@ -13,6 +14,7 @@ pub struct ProviderConfig {
     pub authorization_code_lifetime_seconds: u64,
     pub access_token_lifetime_seconds: u64,
     pub id_token_lifetime_seconds: u64,
+    pub interaction_lifetime_seconds: u64,
 }
 
 #[derive(Debug)]
@@ -70,6 +72,7 @@ impl ProviderConfig {
             authorization_code_lifetime_seconds: DEFAULT_AUTHORIZATION_CODE_LIFETIME_SECONDS,
             access_token_lifetime_seconds: DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS,
             id_token_lifetime_seconds: DEFAULT_ID_TOKEN_LIFETIME_SECONDS,
+            interaction_lifetime_seconds: DEFAULT_INTERACTION_LIFETIME_SECONDS,
         })
     }
 }
@@ -97,6 +100,7 @@ mod tests {
         assert_eq!(config.authorization_code_lifetime_seconds, 600);
         assert_eq!(config.access_token_lifetime_seconds, 3600);
         assert_eq!(config.id_token_lifetime_seconds, 3600);
+        assert_eq!(config.interaction_lifetime_seconds, 600);
     }
 
     #[test]

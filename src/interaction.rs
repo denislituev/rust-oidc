@@ -1,4 +1,5 @@
-pub use crate::authorize::AuthorizeRequest;
+pub use crate::authorize::{AuthorizeRequest, ValidatedAuthorizeRequest};
+
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::{RngCore, rngs::OsRng};
 use sha2::{Digest, Sha256};
@@ -49,7 +50,7 @@ pub struct InteractionRequired {
 pub struct PendingInteraction {
     pub id: InteractionId,
     pub kind: InteractionKind,
-    pub request: AuthorizeRequest,
+    pub request: ValidatedAuthorizeRequest,
     pub browser_binding_hash: [u8; 32],
     pub expires_at: u64,
 }
@@ -113,7 +114,7 @@ impl<S: InteractionStore + ?Sized> InteractionManager<S> {
 
     pub fn begin(
         &self,
-        request: AuthorizeRequest,
+        request: ValidatedAuthorizeRequest,
         kind: InteractionKind,
         now: u64,
     ) -> Result<InteractionRequired, InteractionStoreError> {
@@ -180,11 +181,11 @@ pub mod memory;
 mod tests {
     use std::sync::Arc;
 
-    use super::{AuthorizeRequest, InteractionKind, InteractionManager, InteractionStoreError};
+    use super::{InteractionKind, InteractionManager, InteractionStoreError};
     use crate::interaction::memory::InMemoryInteractionStore;
 
-    fn authorize_request() -> AuthorizeRequest {
-        AuthorizeRequest {
+    fn validated_authorize_request() -> crate::authorize::ValidatedAuthorizeRequest {
+        crate::authorize::ValidatedAuthorizeRequest {
             response_type: "code".to_string(),
             client_id: "test-client".to_string(),
             redirect_uri: "https://client.example/callback".to_string(),
@@ -192,8 +193,7 @@ mod tests {
             state: Some("client-state".to_string()),
             nonce: Some("test-nonce".to_string()),
             prompt: None,
-            code_challenge: Some("challenge".to_string()),
-            code_challenge_method: Some("S256".to_string()),
+            code_challenge: "valid-challenge".to_string(),
         }
     }
 
@@ -212,7 +212,7 @@ mod tests {
         let manager = InteractionManager::new(Arc::clone(&store), 60).unwrap();
 
         let required = manager
-            .begin(authorize_request(), InteractionKind::Login, 100)
+            .begin(validated_authorize_request(), InteractionKind::Login, 100)
             .unwrap();
         let pending = manager
             .resume(required.id.as_str(), &required.browser_binding, 159)
@@ -233,7 +233,7 @@ mod tests {
         let store = Arc::new(InMemoryInteractionStore::new());
         let manager = InteractionManager::new(store, 60).unwrap();
         let required = manager
-            .begin(authorize_request(), InteractionKind::Login, 100)
+            .begin(validated_authorize_request(), InteractionKind::Login, 100)
             .unwrap();
 
         assert!(
@@ -255,10 +255,10 @@ mod tests {
         let store = Arc::new(InMemoryInteractionStore::new());
         let manager = InteractionManager::new(store, 60).unwrap();
         let required = manager
-            .begin(authorize_request(), InteractionKind::Login, 100)
+            .begin(validated_authorize_request(), InteractionKind::Login, 100)
             .unwrap();
         let other = manager
-            .begin(authorize_request(), InteractionKind::Login, 100)
+            .begin(validated_authorize_request(), InteractionKind::Login, 100)
             .unwrap();
 
         assert!(
@@ -280,7 +280,7 @@ mod tests {
         let store = Arc::new(InMemoryInteractionStore::new());
         let manager = InteractionManager::new(store, 60).unwrap();
         let required = manager
-            .begin(authorize_request(), InteractionKind::Login, 100)
+            .begin(validated_authorize_request(), InteractionKind::Login, 100)
             .unwrap();
 
         assert!(
@@ -302,7 +302,7 @@ mod tests {
         let store = Arc::new(InMemoryInteractionStore::new());
         let manager = InteractionManager::new(store, 60).unwrap();
         let required = manager
-            .begin(authorize_request(), InteractionKind::Login, 100)
+            .begin(validated_authorize_request(), InteractionKind::Login, 100)
             .unwrap();
 
         assert!(
@@ -324,7 +324,11 @@ mod tests {
         let store = Arc::new(InMemoryInteractionStore::new());
         let manager = InteractionManager::new(store, 60).unwrap();
 
-        let result = manager.begin(authorize_request(), InteractionKind::Login, u64::MAX);
+        let result = manager.begin(
+            validated_authorize_request(),
+            InteractionKind::Login,
+            u64::MAX,
+        );
 
         assert!(matches!(result, Err(InteractionStoreError { .. })));
     }
