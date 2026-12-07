@@ -128,9 +128,9 @@ where
 
             if let Err(error) = authorize::validate_for_client(&validated_request, &client) {
                 return authorization_error_redirect(
-                    &validated_request.redirect_uri,
+                    &validated_request.redirect_uri(),
                     error.oauth_code(),
-                    validated_request.state.as_deref(),
+                    validated_request.state().as_deref(),
                 );
             }
 

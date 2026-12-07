@@ -43,14 +43,48 @@ pub struct AuthorizeRequest {
 
 #[derive(Debug, Clone)]
 pub struct ValidatedAuthorizeRequest {
-    pub response_type: String,
-    pub client_id: String,
-    pub redirect_uri: String,
-    pub scope: String,
-    pub state: Option<String>,
-    pub nonce: Option<String>,
-    pub prompt: Option<String>,
-    pub code_challenge: String,
+    pub(crate) response_type: String,
+    pub(crate) client_id: String,
+    pub(crate) redirect_uri: String,
+    pub(crate) scope: String,
+    pub(crate) state: Option<String>,
+    pub(crate) nonce: Option<String>,
+    pub(crate) prompt: Option<String>,
+    pub(crate) code_challenge: String,
+}
+
+impl ValidatedAuthorizeRequest {
+    pub fn response_type(&self) -> &str {
+        &self.response_type
+    }
+
+    pub fn client_id(&self) -> &str {
+        &self.client_id
+    }
+
+    pub fn redirect_uri(&self) -> &str {
+        &self.redirect_uri
+    }
+
+    pub fn scope(&self) -> &str {
+        &self.scope
+    }
+
+    pub fn state(&self) -> Option<&str> {
+        self.state.as_deref()
+    }
+
+    pub fn nonce(&self) -> Option<&str> {
+        self.nonce.as_deref()
+    }
+
+    pub fn prompt(&self) -> Option<&str> {
+        self.prompt.as_deref()
+    }
+
+    pub fn code_challenge(&self) -> &str {
+        &self.code_challenge
+    }
 }
 
 pub fn parse_query(query: &str) -> Result<AuthorizeRequest, serde_urlencoded::de::Error> {

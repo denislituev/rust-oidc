@@ -81,7 +81,10 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(matches!(error, KeyManagerError::UnknownKeyId));
+        assert!(matches!(
+            error.downcast_ref::<KeyManagerError>(),
+            Some(KeyManagerError::UnknownKeyId)
+        ));
     }
 
     #[tokio::test]
