@@ -28,8 +28,6 @@ impl AuthorizationRedirect {
 #[derive(Debug)]
 pub enum CompleteInteractionError {
     InvalidSubject,
-    InteractionNotFound,
-    InteractionStore(InteractionStoreError),
     AuthorizationCode(crate::auth_code::AuthCodeError),
     AuthorizationCodeStore(crate::BoxError),
     InvalidRedirectUri(url::ParseError),
@@ -39,8 +37,6 @@ impl fmt::Display for CompleteInteractionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidSubject => f.write_str("subject must not be empty"),
-            Self::InteractionNotFound => f.write_str("interaction not found or expired"),
-            Self::InteractionStore(error) => write!(f, "interaction store error: {error}"),
             Self::AuthorizationCode(error) => {
                 write!(f, "authorization code error: {error}")
             }
@@ -57,11 +53,10 @@ impl fmt::Display for CompleteInteractionError {
 impl std::error::Error for CompleteInteractionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::InteractionStore(error) => Some(error),
             Self::AuthorizationCode(error) => Some(error),
             Self::AuthorizationCodeStore(error) => Some(error.as_ref()),
             Self::InvalidRedirectUri(error) => Some(error),
-            Self::InvalidSubject | Self::InteractionNotFound => None,
+            Self::InvalidSubject => None,
         }
     }
 }

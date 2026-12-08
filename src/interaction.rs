@@ -48,11 +48,11 @@ pub struct InteractionRequired {
 /// Authorization state that must be retained while the user interacts.
 #[derive(Debug, Clone)]
 pub struct InteractionContext {
-    pub id: InteractionId,
-    pub kind: InteractionKind,
-    pub request: ValidatedAuthorizeRequest,
-    pub browser_binding_hash: [u8; 32],
-    pub expires_at: u64,
+    id: InteractionId,
+    kind: InteractionKind,
+    request: ValidatedAuthorizeRequest,
+    browser_binding_hash: [u8; 32],
+    expires_at: u64,
 }
 
 impl InteractionContext {

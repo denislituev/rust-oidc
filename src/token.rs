@@ -223,7 +223,7 @@ pub fn verify_code_verifier(code_verifier: &str, code_challenge: &str) -> bool {
     challenge == code_challenge
 }
 
-pub async fn generate_id_token<K: SigningKeyProvider>(
+pub async fn generate_id_token<K: SigningKeyProvider + ?Sized>(
     key_provider: &K,
     client_id: &str,
     subject: &str,
@@ -274,7 +274,7 @@ pub async fn generate_access_token<K: SigningKeyProvider + ?Sized>(
     sign_jwt(key_provider, &claims).await
 }
 
-pub async fn issue_response<K: SigningKeyProvider>(
+pub async fn issue_response<K: SigningKeyProvider + ?Sized>(
     key_provider: &K,
     grant: &AuthorizationGrant,
     config: &ProviderConfig,
