@@ -47,12 +47,30 @@ pub struct InteractionRequired {
 
 /// Authorization state that must be retained while the user interacts.
 #[derive(Debug, Clone)]
-pub struct PendingInteraction {
+pub struct InteractionContext {
     pub id: InteractionId,
     pub kind: InteractionKind,
     pub request: ValidatedAuthorizeRequest,
     pub browser_binding_hash: [u8; 32],
     pub expires_at: u64,
+}
+
+impl InteractionContext {
+    pub fn id(&self) -> &InteractionId {
+        &self.id
+    }
+
+    pub fn kind(&self) -> &InteractionKind {
+        &self.kind
+    }
+
+    pub fn request(&self) -> &ValidatedAuthorizeRequest {
+        &self.request
+    }
+
+    pub fn expires_at(&self) -> u64 {
+        self.expires_at
+    }
 }
 
 /// Error returned by an interaction storage implementation.
@@ -82,14 +100,14 @@ impl std::error::Error for InteractionStoreError {}
 /// `consume` must atomically remove and return a non-expired interaction.
 /// It must return `None` if the ID is unknown, expired, or was already consumed.
 pub trait InteractionStore: Send + Sync {
-    fn insert(&self, interaction: PendingInteraction) -> Result<(), InteractionStoreError>;
+    fn insert(&self, interaction: InteractionContext) -> Result<(), InteractionStoreError>;
 
     fn consume(
         &self,
         id: &InteractionId,
         browser_binding_hash: &[u8; 32],
         now: u64,
-    ) -> Result<Option<PendingInteraction>, InteractionStoreError>;
+    ) -> Result<Option<InteractionContext>, InteractionStoreError>;
 }
 
 /// Creates and resumes authorization interactions using the configured store.
@@ -130,7 +148,7 @@ impl<S: InteractionStore + ?Sized> InteractionManager<S> {
         let browser_binding = URL_SAFE_NO_PAD.encode(binding_bytes);
         let browser_binding_hash: [u8; 32] = Sha256::digest(binding_bytes).into();
 
-        self.store.insert(PendingInteraction {
+        self.store.insert(InteractionContext {
             id: id.clone(),
             kind: kind.clone(),
             request,
@@ -151,7 +169,7 @@ impl<S: InteractionStore + ?Sized> InteractionManager<S> {
         id: &str,
         browser_binding: &str,
         now: u64,
-    ) -> Result<Option<PendingInteraction>, InteractionStoreError> {
+    ) -> Result<Option<InteractionContext>, InteractionStoreError> {
         let Ok(parsed_id) = uuid::Uuid::parse_str(id) else {
             return Ok(None);
         };

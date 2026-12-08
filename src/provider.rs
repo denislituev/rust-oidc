@@ -10,8 +10,8 @@ use crate::config::ProviderConfig;
 use crate::crypto::SigningKeyProvider;
 use crate::discovery::{self, ProviderMetadata};
 use crate::interaction::{
-    InteractionKind, InteractionManager, InteractionRequired, InteractionStore,
-    InteractionStoreError, PendingInteraction,
+    InteractionContext, InteractionKind, InteractionManager, InteractionRequired, InteractionStore,
+    InteractionStoreError,
 };
 use crate::jwks::Jwks;
 
@@ -150,7 +150,7 @@ impl OidcProvider {
         id: &str,
         browser_binding: &str,
         now: u64,
-    ) -> Result<Option<PendingInteraction>, InteractionStoreError> {
+    ) -> Result<Option<InteractionContext>, InteractionStoreError> {
         let manager = InteractionManager::new(
             Arc::clone(&self.interactions),
             self.config.interaction_lifetime_seconds,
@@ -162,8 +162,7 @@ impl OidcProvider {
     /// Completes an interaction and issues an authorization code.
     pub async fn complete_interaction(
         &self,
-        id: &str,
-        browser_binding: &str,
+        context: InteractionContext,
         subject: &str,
         now: u64,
     ) -> Result<AuthorizationRedirect, CompleteInteractionError> {
@@ -171,27 +170,15 @@ impl OidcProvider {
             return Err(CompleteInteractionError::InvalidSubject);
         }
 
-        let manager = InteractionManager::new(
-            Arc::clone(&self.interactions),
-            self.config.interaction_lifetime_seconds,
-        )
-        .map_err(CompleteInteractionError::InteractionStore)?;
-
-        let pending = manager
-            .resume(id, browser_binding, now)
-            .map_err(CompleteInteractionError::InteractionStore)?
-            .ok_or(CompleteInteractionError::InteractionNotFound)?;
-
         let authorization_code = crate::auth_code::issue(
-            &pending.request,
+            context.request(),
             subject,
             now,
             self.config.authorization_code_lifetime_seconds,
         )
         .map_err(CompleteInteractionError::AuthorizationCode)?;
 
-        // Build the redirect URL from the already validated redirect URI.
-        let mut redirect_url = Url::parse(&pending.request.redirect_uri)
+        let mut redirect_url = Url::parse(context.request().redirect_uri())
             .map_err(CompleteInteractionError::InvalidRedirectUri)?;
 
         {
@@ -199,7 +186,7 @@ impl OidcProvider {
 
             query.append_pair("code", &authorization_code.code);
 
-            if let Some(state) = pending.request.state.as_deref() {
+            if let Some(state) = context.request().state() {
                 query.append_pair("state", state);
             }
         }
@@ -353,16 +340,16 @@ mod tests {
             .begin_interaction(validated, InteractionKind::Login, 100)
             .expect("interaction should start");
 
-        let pending = provider
+        let context = provider
             .resume_interaction(required.id.as_str(), &required.browser_binding, 101)
             .expect("interaction storage should work")
             .expect("interaction should be found");
 
-        assert_eq!(pending.kind, InteractionKind::Login);
-        assert_eq!(pending.request.client_id, "client-a");
-        assert_eq!(pending.request.scope, "openid profile");
-        assert_eq!(pending.request.state.as_deref(), Some("state-value"));
-        assert_eq!(pending.request.nonce.as_deref(), Some("nonce-value"));
+        assert_eq!(context.kind(), &InteractionKind::Login);
+        assert_eq!(context.request().client_id(), "client-a");
+        assert_eq!(context.request().scope(), "openid profile");
+        assert_eq!(context.request().state(), Some("state-value"));
+        assert_eq!(context.request().nonce(), Some("nonce-value"));
     }
 
     #[tokio::test]

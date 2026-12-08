@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use subtle::ConstantTimeEq;
 
-use super::{InteractionId, InteractionStore, InteractionStoreError, PendingInteraction};
+use super::{InteractionContext, InteractionId, InteractionStore, InteractionStoreError};
 
 /// In-memory interaction storage for tests and single-process deployments.
 #[derive(Default)]
 pub struct InMemoryInteractionStore {
-    interactions: Mutex<HashMap<InteractionId, PendingInteraction>>,
+    interactions: Mutex<HashMap<InteractionId, InteractionContext>>,
 }
 
 impl InMemoryInteractionStore {
@@ -17,7 +17,7 @@ impl InMemoryInteractionStore {
 }
 
 impl InteractionStore for InMemoryInteractionStore {
-    fn insert(&self, interaction: PendingInteraction) -> Result<(), InteractionStoreError> {
+    fn insert(&self, interaction: InteractionContext) -> Result<(), InteractionStoreError> {
         let mut interactions = self
             .interactions
             .lock()
@@ -36,7 +36,7 @@ impl InteractionStore for InMemoryInteractionStore {
         id: &InteractionId,
         browser_binding_hash: &[u8; 32],
         now: u64,
-    ) -> Result<Option<PendingInteraction>, InteractionStoreError> {
+    ) -> Result<Option<InteractionContext>, InteractionStoreError> {
         let mut interactions = self
             .interactions
             .lock()
@@ -69,11 +69,11 @@ mod tests {
     use super::InMemoryInteractionStore;
     use crate::authorize::ValidatedAuthorizeRequest;
     use crate::interaction::{
-        InteractionId, InteractionKind, InteractionStore, PendingInteraction,
+        InteractionContext, InteractionId, InteractionKind, InteractionStore,
     };
 
-    fn pending_interaction(expires_at: u64) -> PendingInteraction {
-        PendingInteraction {
+    fn pending_interaction(expires_at: u64) -> InteractionContext {
+        InteractionContext {
             id: InteractionId::generate(),
             kind: InteractionKind::Login,
             request: ValidatedAuthorizeRequest {
@@ -132,7 +132,7 @@ mod tests {
     fn rejects_duplicate_interaction_ids() {
         let store = InMemoryInteractionStore::new();
         let interaction = pending_interaction(200);
-        let duplicate = PendingInteraction {
+        let duplicate = InteractionContext {
             id: interaction.id.clone(),
             ..pending_interaction(200)
         };
