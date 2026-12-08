@@ -10,6 +10,16 @@ pub enum AuthCodeError {
     ExpiryOverflow,
 }
 
+impl std::fmt::Display for AuthCodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ExpiryOverflow => f.write_str("authorization code expiration overflow"),
+        }
+    }
+}
+
+impl std::error::Error for AuthCodeError {}
+
 #[derive(Clone, Debug)]
 pub struct AuthorizationCode {
     pub code: String,

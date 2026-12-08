@@ -1,5 +1,6 @@
 use std::fmt;
 use std::sync::Arc;
+use url::Url;
 
 use crate::auth_code::AuthorizationCodeStore;
 use crate::authorize::{self, AuthorizationError, AuthorizeRequest, ValidatedAuthorizeRequest};
@@ -13,6 +14,57 @@ use crate::interaction::{
     InteractionStoreError, PendingInteraction,
 };
 use crate::jwks::Jwks;
+
+pub struct AuthorizationRedirect {
+    url: String,
+}
+
+impl AuthorizationRedirect {
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+#[derive(Debug)]
+pub enum CompleteInteractionError {
+    InvalidSubject,
+    InteractionNotFound,
+    InteractionStore(InteractionStoreError),
+    AuthorizationCode(crate::auth_code::AuthCodeError),
+    AuthorizationCodeStore(crate::BoxError),
+    InvalidRedirectUri(url::ParseError),
+}
+
+impl fmt::Display for CompleteInteractionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidSubject => f.write_str("subject must not be empty"),
+            Self::InteractionNotFound => f.write_str("interaction not found or expired"),
+            Self::InteractionStore(error) => write!(f, "interaction store error: {error}"),
+            Self::AuthorizationCode(error) => {
+                write!(f, "authorization code error: {error}")
+            }
+            Self::AuthorizationCodeStore(error) => {
+                write!(f, "authorization code store error: {error}")
+            }
+            Self::InvalidRedirectUri(error) => {
+                write!(f, "invalid redirect URI: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CompleteInteractionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InteractionStore(error) => Some(error),
+            Self::AuthorizationCode(error) => Some(error),
+            Self::AuthorizationCodeStore(error) => Some(error.as_ref()),
+            Self::InvalidRedirectUri(error) => Some(error),
+            Self::InvalidSubject | Self::InteractionNotFound => None,
+        }
+    }
+}
 
 pub struct OidcProvider {
     config: ProviderConfig,
@@ -105,6 +157,61 @@ impl OidcProvider {
         )?;
 
         manager.resume(id, browser_binding, now)
+    }
+
+    /// Completes an interaction and issues an authorization code.
+    pub async fn complete_interaction(
+        &self,
+        id: &str,
+        browser_binding: &str,
+        subject: &str,
+        now: u64,
+    ) -> Result<AuthorizationRedirect, CompleteInteractionError> {
+        if subject.trim().is_empty() {
+            return Err(CompleteInteractionError::InvalidSubject);
+        }
+
+        let manager = InteractionManager::new(
+            Arc::clone(&self.interactions),
+            self.config.interaction_lifetime_seconds,
+        )
+        .map_err(CompleteInteractionError::InteractionStore)?;
+
+        let pending = manager
+            .resume(id, browser_binding, now)
+            .map_err(CompleteInteractionError::InteractionStore)?
+            .ok_or(CompleteInteractionError::InteractionNotFound)?;
+
+        let authorization_code = crate::auth_code::issue(
+            &pending.request,
+            subject,
+            now,
+            self.config.authorization_code_lifetime_seconds,
+        )
+        .map_err(CompleteInteractionError::AuthorizationCode)?;
+
+        // Build the redirect URL from the already validated redirect URI.
+        let mut redirect_url = Url::parse(&pending.request.redirect_uri)
+            .map_err(CompleteInteractionError::InvalidRedirectUri)?;
+
+        {
+            let mut query = redirect_url.query_pairs_mut();
+
+            query.append_pair("code", &authorization_code.code);
+
+            if let Some(state) = pending.request.state.as_deref() {
+                query.append_pair("state", state);
+            }
+        }
+
+        self.authorization_codes
+            .save(authorization_code)
+            .await
+            .map_err(CompleteInteractionError::AuthorizationCodeStore)?;
+
+        Ok(AuthorizationRedirect {
+            url: redirect_url.into(),
+        })
     }
 }
 
