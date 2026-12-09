@@ -12,6 +12,9 @@ pub mod token;
 mod provider;
 
 pub use config::ProviderConfig;
-pub use provider::{AuthorizationRedirect, AuthorizeError, CompleteInteractionError, OidcProvider};
+pub use provider::{
+    AuthorizationRedirect, AuthorizeError, CompleteInteractionError, OidcProvider,
+    TokenEndpointError,
+};
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;

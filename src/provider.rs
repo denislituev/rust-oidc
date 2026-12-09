@@ -1,9 +1,8 @@
-use sha2::{Digest, Sha256};
 use std::fmt;
 use std::sync::Arc;
 use url::Url;
 
-use crate::auth_code::AuthorizationCodeStore;
+use crate::auth_code::{AuthorizationCodeRedemption, AuthorizationCodeStore};
 use crate::authorize::{self, AuthorizationError, AuthorizeRequest, ValidatedAuthorizeRequest};
 use crate::claims::UserClaimsProvider;
 use crate::client::ClientRepository;
@@ -15,6 +14,10 @@ use crate::interaction::{
     InteractionStoreError,
 };
 use crate::jwks::Jwks;
+use crate::token::{
+    self, BasicClientCredentials, ClientAuthenticationError, TokenError, TokenRequest,
+    TokenResponse,
+};
 
 pub struct AuthorizationRedirect {
     url: String,
@@ -58,6 +61,51 @@ impl std::error::Error for CompleteInteractionError {
             Self::AuthorizationCodeStore(error) => Some(error.as_ref()),
             Self::InvalidRedirectUri(error) => Some(error),
             Self::InvalidSubject => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum TokenEndpointError {
+    InvalidClient,
+    UnauthorizedClient,
+    InvalidGrant,
+    InvalidRequest,
+    UnsupportedGrantType,
+    ClientRepository(crate::BoxError),
+    AuthorizationCodeStore(crate::BoxError),
+    TokenGeneration(TokenError),
+}
+
+impl TokenEndpointError {
+    pub fn oauth_code(&self) -> &'static str {
+        match self {
+            Self::InvalidClient => "invalid_client",
+            Self::UnauthorizedClient => "unauthorized_client",
+            Self::InvalidGrant => "invalid_grant",
+            Self::InvalidRequest => "invalid_request",
+            Self::UnsupportedGrantType => "unsupported_grant_type",
+            Self::ClientRepository(_)
+            | Self::AuthorizationCodeStore(_)
+            | Self::TokenGeneration(_) => "server_error",
+        }
+    }
+}
+
+impl fmt::Display for TokenEndpointError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.oauth_code())
+    }
+}
+
+impl std::error::Error for TokenEndpointError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ClientRepository(error) | Self::AuthorizationCodeStore(error) => {
+                Some(error.as_ref())
+            }
+            Self::TokenGeneration(error) => Some(error),
+            _ => None,
         }
     }
 }
@@ -196,6 +244,71 @@ impl OidcProvider {
             url: redirect_url.into(),
         })
     }
+
+    pub async fn exchange_token(
+        &self,
+        request: &TokenRequest,
+        basic_credentials: Option<&BasicClientCredentials>,
+        now: u64,
+    ) -> Result<TokenResponse, TokenEndpointError> {
+        token::validate_token_request(request).map_err(|error| match error {
+            TokenError::InvalidRequest => TokenEndpointError::InvalidRequest,
+            TokenError::UnsupportedGrantType => TokenEndpointError::UnsupportedGrantType,
+            _ => TokenEndpointError::InvalidRequest,
+        })?;
+
+        let client_id = basic_credentials
+            .map(|credentials| credentials.client_id.as_str())
+            .or(request.client_id.as_deref())
+            .ok_or(TokenEndpointError::InvalidClient)?;
+
+        let client = self
+            .clients
+            .get(client_id)
+            .await
+            .map_err(TokenEndpointError::ClientRepository)?
+            .ok_or(TokenEndpointError::InvalidClient)?;
+
+        if !client
+            .grant_types
+            .iter()
+            .any(|grant_type| grant_type == "authorization_code")
+        {
+            return Err(TokenEndpointError::UnauthorizedClient);
+        }
+
+        token::authenticate_client(
+            &client,
+            request.client_id.as_deref(),
+            request.client_secret.as_deref(),
+            basic_credentials,
+        )
+        .map_err(|error| match error {
+            ClientAuthenticationError::InvalidClient
+            | ClientAuthenticationError::BasicAuthenticationFailed => {
+                TokenEndpointError::InvalidClient
+            }
+        })?;
+
+        let grant = self
+            .authorization_codes
+            .redeem(
+                &AuthorizationCodeRedemption {
+                    code: request.code.clone(),
+                    client_id: client_id.to_string(),
+                    redirect_uri: request.redirect_uri.clone(),
+                    code_verifier: request.code_verifier.clone(),
+                },
+                now,
+            )
+            .await
+            .map_err(TokenEndpointError::AuthorizationCodeStore)?
+            .ok_or(TokenEndpointError::InvalidGrant)?;
+
+        token::issue_response(self.signing_keys.as_ref(), &grant, &self.config, now)
+            .await
+            .map_err(TokenEndpointError::TokenGeneration)
+    }
 }
 
 #[derive(Debug)]
@@ -236,7 +349,6 @@ mod tests {
     use std::sync::Arc;
 
     use super::OidcProvider;
-    use crate::auth_code::AuthorizationCodeStore;
     use crate::auth_code::memory::InMemoryAuthorizationCodeStore;
     use crate::authorize::AuthorizeRequest;
     use crate::claims::{UserClaims, UserClaimsProvider};
@@ -424,7 +536,6 @@ mod tests {
 
     #[tokio::test]
     async fn completes_authorization_flow_and_redeems_code() {
-        use crate::auth_code::AuthorizationCodeRedemption;
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
         use sha2::{Digest, Sha256};
         use url::Url;
@@ -467,27 +578,27 @@ mod tests {
 
         assert_eq!(query.get("state").map(String::as_str), Some("state-value"));
 
-        let grant = code_store
-            .redeem(
-                &AuthorizationCodeRedemption {
-                    code: code.clone(),
-                    client_id: "client-a".to_string(),
-                    redirect_uri: "https://client.example/callback".to_string(),
-                    code_verifier: verifier,
-                },
-                103,
-            )
-            .await
-            .expect("code redemption should succeed");
+        let token_request = crate::token::TokenRequest {
+            grant_type: "authorization_code".to_string(),
+            code: code.clone(),
+            redirect_uri: "https://client.example/callback".to_string(),
+            client_id: Some("client-a".to_string()),
+            code_verifier: verifier,
+            client_secret: None,
+        };
 
+        let token_response = provider
+            .exchange_token(&token_request, None, 103)
+            .await
+            .expect("token exchange should succeed");
+
+        assert_eq!(token_response.token_type, "Bearer");
+        assert_eq!(token_response.scope, "openid profile");
         assert_eq!(
-            grant,
-            Some(crate::auth_code::AuthorizationGrant {
-                client_id: "client-a".to_string(),
-                subject: "user-1".to_string(),
-                scope: "openid profile".to_string(),
-                nonce: Some("nonce-value".to_string()),
-            })
+            token_response.expires_in,
+            provider.config().access_token_lifetime_seconds
         );
+        assert!(!token_response.access_token.is_empty());
+        assert!(!token_response.id_token.is_empty());
     }
 }

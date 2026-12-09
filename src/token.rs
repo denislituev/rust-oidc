@@ -5,6 +5,7 @@ use base64::{
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
@@ -117,6 +118,22 @@ pub enum TokenError {
     UnsupportedGrantType,
     InvalidRequest,
 }
+
+impl fmt::Display for TokenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidGrant => f.write_str("invalid grant"),
+            Self::ExpiryOverflow => f.write_str("token expiration overflow"),
+            Self::TokenGeneration(message) => {
+                write!(f, "token generation failed: {message}")
+            }
+            Self::UnsupportedGrantType => f.write_str("unsupported grant type"),
+            Self::InvalidRequest => f.write_str("invalid token request"),
+        }
+    }
+}
+
+impl std::error::Error for TokenError {}
 
 pub fn parse_basic_client_credentials(
     authorization_header: &str,
