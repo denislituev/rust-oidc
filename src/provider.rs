@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use std::fmt;
 use std::sync::Arc;
 use url::Url;
@@ -230,11 +231,12 @@ impl std::error::Error for AuthorizeError {
 
 #[cfg(test)]
 mod tests {
+    use async_trait::async_trait;
+    use sha2::{Digest, Sha256};
     use std::sync::Arc;
 
-    use async_trait::async_trait;
-
     use super::OidcProvider;
+    use crate::auth_code::AuthorizationCodeStore;
     use crate::auth_code::memory::InMemoryAuthorizationCodeStore;
     use crate::authorize::AuthorizeRequest;
     use crate::claims::{UserClaims, UserClaimsProvider};
@@ -256,8 +258,29 @@ mod tests {
         }
     }
 
+    fn provider_with_code_store() -> (OidcProvider, Arc<InMemoryAuthorizationCodeStore>) {
+        let authorization_codes = Arc::new(InMemoryAuthorizationCodeStore::new());
+
+        let provider = OidcProvider::new(
+            ProviderConfig::new("https://id.example.com").expect("test issuer should be valid"),
+            Arc::new(
+                InMemoryClientRepository::new(vec![test_client()])
+                    .expect("test client should be valid"),
+            ),
+            authorization_codes.clone(),
+            Arc::new(KeyManager::new()),
+            Arc::new(TestClaimsProvider),
+            Arc::new(InMemoryInteractionStore::new()),
+        );
+
+        (provider, authorization_codes)
+    }
+
     fn authorize_request(client_id: &str) -> AuthorizeRequest {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+        let verifier = "v".repeat(43);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
 
         AuthorizeRequest {
             response_type: "code".to_string(),
@@ -267,7 +290,7 @@ mod tests {
             state: Some("state-value".to_string()),
             nonce: Some("nonce-value".to_string()),
             prompt: None,
-            code_challenge: Some(URL_SAFE_NO_PAD.encode([7_u8; 32])),
+            code_challenge: Some(challenge),
             code_challenge_method: Some("S256".to_string()),
         }
     }
@@ -397,5 +420,74 @@ mod tests {
             .expect("interaction storage should work");
 
         assert!(correct_binding.is_some());
+    }
+
+    #[tokio::test]
+    async fn completes_authorization_flow_and_redeems_code() {
+        use crate::auth_code::AuthorizationCodeRedemption;
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use sha2::{Digest, Sha256};
+        use url::Url;
+
+        let (provider, code_store) = provider_with_code_store();
+
+        let verifier = "v".repeat(43);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+
+        let mut request = authorize_request("client-a");
+        request.code_challenge = Some(challenge);
+
+        let validated = provider
+            .validate_authorize_request(&request)
+            .await
+            .expect("authorization request should validate");
+
+        let required = provider
+            .begin_interaction(validated, InteractionKind::Login, 100)
+            .expect("interaction should start");
+
+        let context = provider
+            .resume_interaction(required.id.as_str(), &required.browser_binding, 101)
+            .expect("interaction storage should work")
+            .expect("interaction should exist");
+
+        let redirect = provider
+            .complete_interaction(context, "user-1", 102)
+            .await
+            .expect("interaction should complete");
+
+        let redirect_url = Url::parse(redirect.url()).expect("redirect URL should be valid");
+
+        let query: std::collections::HashMap<_, _> =
+            redirect_url.query_pairs().into_owned().collect();
+
+        let code = query
+            .get("code")
+            .expect("redirect should contain authorization code");
+
+        assert_eq!(query.get("state").map(String::as_str), Some("state-value"));
+
+        let grant = code_store
+            .redeem(
+                &AuthorizationCodeRedemption {
+                    code: code.clone(),
+                    client_id: "client-a".to_string(),
+                    redirect_uri: "https://client.example/callback".to_string(),
+                    code_verifier: verifier,
+                },
+                103,
+            )
+            .await
+            .expect("code redemption should succeed");
+
+        assert_eq!(
+            grant,
+            Some(crate::auth_code::AuthorizationGrant {
+                client_id: "client-a".to_string(),
+                subject: "user-1".to_string(),
+                scope: "openid profile".to_string(),
+                nonce: Some("nonce-value".to_string()),
+            })
+        );
     }
 }

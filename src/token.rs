@@ -309,7 +309,7 @@ pub async fn issue_response<K: SigningKeyProvider + ?Sized>(
     })
 }
 
-pub async fn validate_access_token<K: SigningKeyProvider>(
+pub async fn validate_access_token<K: SigningKeyProvider + ?Sized>(
     key_provider: &K,
     token: &str,
     config: &ProviderConfig,

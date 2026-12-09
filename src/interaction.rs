@@ -46,7 +46,7 @@ pub struct InteractionRequired {
 }
 
 /// Authorization state that must be retained while the user interacts.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct InteractionContext {
     id: InteractionId,
     kind: InteractionKind,
