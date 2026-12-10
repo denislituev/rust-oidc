@@ -575,6 +575,74 @@ mod tests {
 
     #[cfg(feature = "server")]
     #[tokio::test]
+    async fn access_tokens_remain_valid_across_key_rotation_until_key_removal() {
+        use jsonwebtoken::decode_header;
+
+        let key_manager = KeyManager::new().expect("key manager should be created");
+        let config =
+            ProviderConfig::new("https://id.example.com").expect("test issuer should be valid");
+
+        let now = current_timestamp().expect("system clock should be available");
+
+        // Issue a token using the initial key.
+        let old_token =
+            generate_access_token(&key_manager, "client-a", "user-123", "openid", &config, now)
+                .await
+                .expect("old token should be generated");
+
+        let old_key_id = decode_header(&old_token)
+            .expect("old token header should decode")
+            .kid
+            .expect("old token should contain kid");
+
+        // Rotate the signing key.
+        let new_key_id = key_manager.rotate().expect("key rotation should succeed");
+
+        assert_ne!(old_key_id, new_key_id);
+
+        // The old token must remain valid.
+        validate_access_token(&key_manager, &old_token, &config)
+            .await
+            .expect("old token should remain valid after rotation");
+
+        // New tokens must use the new key.
+        let new_token =
+            generate_access_token(&key_manager, "client-a", "user-123", "openid", &config, now)
+                .await
+                .expect("new token should be generated");
+
+        let new_token_key_id = decode_header(&new_token)
+            .expect("new token header should decode")
+            .kid
+            .expect("new token should contain kid");
+
+        assert_eq!(new_token_key_id, new_key_id);
+
+        validate_access_token(&key_manager, &new_token, &config)
+            .await
+            .expect("new token should be valid");
+
+        // After explicitly removing the old key, its token must no longer validate.
+        assert!(
+            key_manager
+                .remove_retired_key(&old_key_id)
+                .expect("old key should be removable")
+        );
+
+        assert!(
+            validate_access_token(&key_manager, &old_token, &config)
+                .await
+                .is_err()
+        );
+
+        // Removing the old key must not affect tokens signed by the new key.
+        validate_access_token(&key_manager, &new_token, &config)
+            .await
+            .expect("new token should remain valid");
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
     async fn issue_response_uses_one_timestamp_and_includes_nonce() {
         use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 
