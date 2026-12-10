@@ -49,7 +49,7 @@ async fn main() {
         let (stream, _) = listener.accept().await.unwrap();
 
         let io = TokioIo::new(stream);
-        let key_manager = Arc::new(KeyManager::new().expect("failed to create key manager"));
+        let key_manager = Arc::clone(&key_manager);
         let client_repository = Arc::clone(&client_repository);
         let auth_code_store = Arc::clone(&auth_code_store);
         let user_store = Arc::clone(&user_store);
