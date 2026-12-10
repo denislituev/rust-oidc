@@ -15,11 +15,21 @@ fn encode_base64url(value: &rsa::BigUint) -> String {
 #[async_trait]
 impl SigningKeyProvider for KeyManager {
     async fn active_key_id(&self) -> Result<String, BoxError> {
-        Ok(self.active_key_id.clone())
+        let state = self
+            .state
+            .read()
+            .map_err(|_| Box::new(KeyManagerError::LockPoisoned) as BoxError)?;
+
+        Ok(state.active_key_id.clone())
     }
 
     async fn sign_rs256(&self, key_id: &str, signing_input: &[u8]) -> Result<Vec<u8>, BoxError> {
-        let key = self
+        let state = self
+            .state
+            .read()
+            .map_err(|_| Box::new(KeyManagerError::LockPoisoned) as BoxError)?;
+
+        let key = state
             .keys
             .get(key_id)
             .ok_or_else(|| Box::new(KeyManagerError::UnknownKeyId) as BoxError)?;
@@ -33,7 +43,12 @@ impl SigningKeyProvider for KeyManager {
     }
 
     async fn jwks(&self) -> Result<Jwks, BoxError> {
-        let keys = self
+        let state = self
+            .state
+            .read()
+            .map_err(|_| Box::new(KeyManagerError::LockPoisoned) as BoxError)?;
+
+        let keys = state
             .keys
             .iter()
             .map(|(kid, key)| Jwk {
@@ -75,6 +90,47 @@ mod tests {
         assert_eq!(jwks.keys[0].kty, "RSA");
         assert_eq!(jwks.keys[0].alg, "RS256");
         assert_eq!(jwks.keys[0].use_, "sig");
+    }
+
+    #[tokio::test]
+    async fn rotation_keeps_previous_key_published_and_usable() {
+        let manager = KeyManager::new().expect("key manager should be created");
+        let signing_input = signing_input();
+
+        let old_key_id = manager.active_key_id().await.unwrap();
+
+        let old_signature = manager
+            .sign_rs256(&old_key_id, &signing_input)
+            .await
+            .unwrap();
+
+        let new_key_id = manager.rotate().expect("key rotation should succeed");
+
+        assert_ne!(old_key_id, new_key_id);
+        assert_eq!(manager.active_key_id().await.unwrap(), new_key_id);
+
+        // Both keys must remain published.
+        let jwks = manager.jwks().await.unwrap();
+
+        assert_eq!(jwks.keys.len(), 2);
+        assert!(jwks.keys.iter().any(|key| key.kid == old_key_id));
+        assert!(jwks.keys.iter().any(|key| key.kid == new_key_id));
+
+        // The retired key must still be usable for signing.
+        let old_signature_after_rotation = manager
+            .sign_rs256(&old_key_id, &signing_input)
+            .await
+            .unwrap();
+
+        assert_eq!(old_signature, old_signature_after_rotation);
+
+        // The new active key must also be usable.
+        let new_signature = manager
+            .sign_rs256(&new_key_id, &signing_input)
+            .await
+            .unwrap();
+
+        assert!(!new_signature.is_empty());
     }
 
     #[tokio::test]

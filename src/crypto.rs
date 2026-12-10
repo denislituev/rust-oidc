@@ -6,6 +6,7 @@ use rsa::{RsaPrivateKey, RsaPublicKey};
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
+use std::sync::RwLock;
 
 use crate::BoxError;
 use crate::jwks::Jwks;
@@ -44,6 +45,7 @@ pub enum KeyManagerError {
     UnknownKeyId,
     Sign(rsa::signature::Error),
     ExportPublicKey(rsa::pkcs8::spki::Error),
+    LockPoisoned,
 }
 
 impl Display for KeyManagerError {
@@ -55,6 +57,7 @@ impl Display for KeyManagerError {
             Self::ExportPublicKey(error) => {
                 write!(formatter, "Public key export failed: {error}")
             }
+            Self::LockPoisoned => write!(formatter, "Key manager lock was poisoned"),
         }
     }
 }
@@ -66,6 +69,7 @@ impl std::error::Error for KeyManagerError {
             Self::Generate(error) => Some(error),
             Self::Sign(error) => Some(error),
             Self::ExportPublicKey(error) => Some(error),
+            Self::LockPoisoned => None,
         }
     }
 }
@@ -75,9 +79,13 @@ struct ManagedKey {
     public_key: RsaPublicKey,
 }
 
-pub struct KeyManager {
+struct KeySet {
     keys: HashMap<String, ManagedKey>,
     active_key_id: String,
+}
+
+pub struct KeyManager {
+    state: RwLock<KeySet>,
 }
 
 impl KeyManager {
@@ -86,8 +94,10 @@ impl KeyManager {
         let key = Self::generate_key()?;
 
         Ok(Self {
-            keys: HashMap::from([(kid.clone(), key)]),
-            active_key_id: kid,
+            state: RwLock::new(KeySet {
+                keys: HashMap::from([(kid.clone(), key)]),
+                active_key_id: kid,
+            }),
         })
     }
 
@@ -104,10 +114,42 @@ impl KeyManager {
         })
     }
 
+    /// Generates a new signing key and makes it active.
+    ///
+    /// Previous keys remain available for signing and verification.
+    pub fn rotate(&self) -> Result<String, KeyManagerError> {
+        // RSA key generation is relatively expensive, so do it
+        // before acquiring the write lock.
+        let key = Self::generate_key()?;
+
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| KeyManagerError::LockPoisoned)?;
+
+        let mut kid = uuid::Uuid::new_v4().to_string();
+
+        // Avoid replacing an existing key in the extremely unlikely
+        // event of a UUID collision.
+        while state.keys.contains_key(&kid) {
+            kid = uuid::Uuid::new_v4().to_string();
+        }
+
+        state.keys.insert(kid.clone(), key);
+        state.active_key_id = kid.clone();
+
+        Ok(kid)
+    }
+
     pub fn public_key_pem(&self) -> Result<String, KeyManagerError> {
-        let key = self
+        let state = self
+            .state
+            .read()
+            .map_err(|_| KeyManagerError::LockPoisoned)?;
+
+        let key = state
             .keys
-            .get(&self.active_key_id)
+            .get(&state.active_key_id)
             .ok_or(KeyManagerError::UnknownKeyId)?;
 
         key.public_key
