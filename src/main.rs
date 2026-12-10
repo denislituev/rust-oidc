@@ -20,7 +20,7 @@ use crate::config::ProviderConfig;
 
 #[tokio::main]
 async fn main() {
-    let key_manager = Arc::new(KeyManager::new());
+    let key_manager = Arc::new(KeyManager::new().expect("key manager should be created"));
 
     let addr = SocketAddr::from(([127, 0, 0, 1], 8080));
     println!("Hello, world! {}", addr);
@@ -49,7 +49,7 @@ async fn main() {
         let (stream, _) = listener.accept().await.unwrap();
 
         let io = TokioIo::new(stream);
-        let key_manager = Arc::clone(&key_manager);
+        let key_manager = Arc::new(KeyManager::new().expect("failed to create key manager"));
         let client_repository = Arc::clone(&client_repository);
         let auth_code_store = Arc::clone(&auth_code_store);
         let user_store = Arc::clone(&user_store);

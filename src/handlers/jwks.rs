@@ -38,7 +38,7 @@ mod tests {
 
     #[tokio::test]
     async fn handler_returns_the_jwks_as_json() {
-        let key_manager = KeyManager::new();
+        let key_manager = KeyManager::new().expect("key manager should be created");
 
         let response = handle(&key_manager).await.unwrap();
 

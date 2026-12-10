@@ -134,7 +134,7 @@ mod tests {
             client_secret: Option<String>,
         ) -> Self {
             Self {
-                key_manager: Arc::new(KeyManager::new()),
+                key_manager: Arc::new(KeyManager::new().expect("key manager should be created")),
                 client_repository: Arc::new(
                     InMemoryClientRepository::new(vec![Client {
                         client_id: "test-client".to_string(),

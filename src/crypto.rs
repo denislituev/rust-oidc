@@ -4,6 +4,7 @@ use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::EncodePublicKey;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use sha2::Sha256;
+use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 
 use crate::BoxError;
@@ -39,15 +40,21 @@ pub trait SigningKeyProvider: Send + Sync {
 
 #[derive(Debug)]
 pub enum KeyManagerError {
+    Generate(rsa::Error),
     UnknownKeyId,
     Sign(rsa::signature::Error),
+    ExportPublicKey(rsa::pkcs8::spki::Error),
 }
 
 impl Display for KeyManagerError {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnknownKeyId => f.write_str("unknown signing key id"),
-            Self::Sign(error) => write!(f, "RS256 signing failed: {error}"),
+            Self::UnknownKeyId => write!(formatter, "Unknown signing key ID"),
+            Self::Generate(error) => write!(formatter, "RSA key generation failed: {error}"),
+            Self::Sign(error) => write!(formatter, "RSA signing failed: {error}"),
+            Self::ExportPublicKey(error) => {
+                write!(formatter, "Public key export failed: {error}")
+            }
         }
     }
 }
@@ -55,34 +62,56 @@ impl Display for KeyManagerError {
 impl std::error::Error for KeyManagerError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::UnknownKeyId => None,
+            Self::Generate(error) => Some(error),
             Self::Sign(error) => Some(error),
-            _ => None,
+            Self::ExportPublicKey(error) => Some(error),
         }
     }
+}
+
+struct ManagedKey {
+    signing_key: SigningKey<Sha256>,
+    public_key: RsaPublicKey,
 }
 
 pub struct KeyManager {
-    signing_key: SigningKey<Sha256>,
-    public_key: RsaPublicKey,
-    kid: String,
+    keys: HashMap<String, ManagedKey>,
+    active_key_id: String,
 }
 
 impl KeyManager {
-    pub fn new() -> Self {
-        let mut rng = OsRng;
-        let private_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let public_key = private_key.to_public_key();
+    pub fn new() -> Result<Self, KeyManagerError> {
+        let kid = uuid::Uuid::new_v4().to_string();
+        let key = Self::generate_key()?;
 
-        Self {
-            signing_key: SigningKey::<Sha256>::new(private_key),
-            public_key: public_key,
-            kid: "tiny-oidc-key-1".to_string(),
-        }
+        Ok(Self {
+            keys: HashMap::from([(kid.clone(), key)]),
+            active_key_id: kid,
+        })
     }
 
-    pub fn public_key_pem(&self) -> Result<String, String> {
-        self.public_key
+    fn generate_key() -> Result<ManagedKey, KeyManagerError> {
+        let mut rng = OsRng;
+
+        let private_key = RsaPrivateKey::new(&mut rng, 2048).map_err(KeyManagerError::Generate)?;
+
+        let public_key = private_key.to_public_key();
+
+        Ok(ManagedKey {
+            signing_key: SigningKey::<Sha256>::new(private_key),
+            public_key,
+        })
+    }
+
+    pub fn public_key_pem(&self) -> Result<String, KeyManagerError> {
+        let key = self
+            .keys
+            .get(&self.active_key_id)
+            .ok_or(KeyManagerError::UnknownKeyId)?;
+
+        key.public_key
             .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
-            .map_err(|error| error.to_string())
+            .map_err(KeyManagerError::ExportPublicKey)
     }
 }

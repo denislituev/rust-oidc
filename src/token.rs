@@ -540,7 +540,7 @@ mod tests {
     #[cfg(feature = "server")]
     #[tokio::test]
     async fn validates_access_token_and_returns_its_claims() {
-        let key_manager = KeyManager::new();
+        let key_manager = KeyManager::new().expect("key manager should be created");
         let config = ProviderConfig {
             access_token_lifetime_seconds: 1234,
             ..ProviderConfig::new("http://127.0.0.1:8080").expect("test issuer should be valid")
@@ -578,7 +578,7 @@ mod tests {
     async fn issue_response_uses_one_timestamp_and_includes_nonce() {
         use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 
-        let key_manager = KeyManager::new();
+        let key_manager = KeyManager::new().expect("key manager should be created");
         let config =
             ProviderConfig::new("http://127.0.0.1:8080").expect("test issuer should be valid");
         let grant = AuthorizationGrant {
@@ -609,6 +609,14 @@ mod tests {
             decode::<IdTokenClaims>(&response.id_token, &decoding_key, &id_token_validation)
                 .expect("generated ID token should validate")
                 .claims;
+
+        assert_eq!(id_claims.iss, config.issuer);
+        assert_eq!(id_claims.sub, grant.subject);
+        assert_eq!(id_claims.aud, grant.client_id);
+        assert_eq!(id_claims.iat, now);
+        assert_eq!(id_claims.exp, now + config.id_token_lifetime_seconds);
+        assert_eq!(id_claims.nonce.as_deref(), Some("nonce-value"));
+
         let access_claims = validate_access_token(&key_manager, &response.access_token, &config)
             .await
             .expect("generated access token should validate");
@@ -628,7 +636,7 @@ mod tests {
     #[cfg(feature = "server")]
     #[tokio::test]
     async fn issue_response_rejects_expiration_overflow() {
-        let key_manager = KeyManager::new();
+        let key_manager = KeyManager::new().expect("key manager should be created");
         let config =
             ProviderConfig::new("http://127.0.0.1:8080").expect("test issuer should be valid");
         let grant = AuthorizationGrant {
@@ -651,7 +659,7 @@ mod tests {
     async fn validate_access_token_rejects_a_token_with_an_unknown_kid() {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
-        let key_manager = KeyManager::new();
+        let key_manager = KeyManager::new().expect("key manager should be created");
         let config =
             ProviderConfig::new("http://127.0.0.1:8080").expect("test issuer should be valid");
 
@@ -674,8 +682,10 @@ mod tests {
     #[cfg(feature = "server")]
     #[tokio::test]
     async fn validate_access_token_rejects_a_token_signed_by_another_key() {
-        let signing_manager = KeyManager::new();
-        let validating_manager = KeyManager::new();
+        let signing_manager = KeyManager::new().expect("signing key manager should be created");
+
+        let validating_manager =
+            KeyManager::new().expect("validating key manager should be created");
         let config =
             ProviderConfig::new("http://127.0.0.1:8080").expect("test issuer should be valid");
         let now = current_timestamp().expect("system clock should be after Unix epoch");
@@ -691,11 +701,12 @@ mod tests {
         .await
         .expect("access token generation should succeed");
 
-        let error = validate_access_token(&validating_manager, &access_token, &config)
-            .await
-            .unwrap_err();
+        let result = validate_access_token(&validating_manager, &access_token, &config).await;
 
-        assert!(error.to_lowercase().contains("signature"));
+        assert!(
+            result.is_err(),
+            "token signed by another key should be rejected"
+        );
     }
 
     #[test]

@@ -15,33 +15,38 @@ fn encode_base64url(value: &rsa::BigUint) -> String {
 #[async_trait]
 impl SigningKeyProvider for KeyManager {
     async fn active_key_id(&self) -> Result<String, BoxError> {
-        Ok(self.kid.clone())
+        Ok(self.active_key_id.clone())
     }
 
     async fn sign_rs256(&self, key_id: &str, signing_input: &[u8]) -> Result<Vec<u8>, BoxError> {
-        if key_id != self.kid {
-            return Err(Box::new(KeyManagerError::UnknownKeyId));
-        }
+        let key = self
+            .keys
+            .get(key_id)
+            .ok_or_else(|| Box::new(KeyManagerError::UnknownKeyId) as BoxError)?;
 
-        let signature = self
+        let signature = key
             .signing_key
             .try_sign(signing_input)
-            .map_err(|error| Box::new(KeyManagerError::Sign(error)) as crate::BoxError)?;
+            .map_err(|error| Box::new(KeyManagerError::Sign(error)) as BoxError)?;
 
         Ok(signature.to_vec())
     }
 
     async fn jwks(&self) -> Result<Jwks, BoxError> {
-        Ok(Jwks {
-            keys: vec![Jwk {
+        let keys = self
+            .keys
+            .iter()
+            .map(|(kid, key)| Jwk {
                 kty: "RSA".to_string(),
                 alg: "RS256".to_string(),
                 use_: "sig".to_string(),
-                kid: self.kid.clone(),
-                n: encode_base64url(self.public_key.n()),
-                e: encode_base64url(self.public_key.e()),
-            }],
-        })
+                kid: kid.clone(),
+                n: encode_base64url(key.public_key.n()),
+                e: encode_base64url(key.public_key.e()),
+            })
+            .collect();
+
+        Ok(Jwks { keys })
     }
 }
 
@@ -60,7 +65,7 @@ mod tests {
 
     #[tokio::test]
     async fn active_key_id_matches_the_kid_published_in_jwks() {
-        let manager = KeyManager::new();
+        let manager = KeyManager::new().expect("key manager should be created");
 
         let active_key_id = manager.active_key_id().await.unwrap();
         let jwks = manager.jwks().await.unwrap();
@@ -74,7 +79,7 @@ mod tests {
 
     #[tokio::test]
     async fn sign_rs256_rejects_an_unknown_key_id() {
-        let manager = KeyManager::new();
+        let manager = KeyManager::new().expect("key manager should be created");
 
         let error = manager
             .sign_rs256("other-key", &signing_input())
@@ -89,7 +94,7 @@ mod tests {
 
     #[tokio::test]
     async fn signature_verifies_with_the_public_key_published_in_jwks() {
-        let manager = KeyManager::new();
+        let manager = KeyManager::new().expect("key manager should be created");
         let signing_input = signing_input();
         let key_id = manager.active_key_id().await.unwrap();
 

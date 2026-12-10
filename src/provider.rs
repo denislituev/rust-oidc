@@ -445,7 +445,7 @@ mod tests {
                     .expect("test client should be valid"),
             ),
             authorization_codes.clone(),
-            Arc::new(KeyManager::new()),
+            Arc::new(KeyManager::new().expect("key manager should be created")),
             Arc::new(TestClaimsProvider),
             Arc::new(InMemoryInteractionStore::new()),
         );
@@ -491,7 +491,7 @@ mod tests {
                     .expect("test client should be valid"),
             ),
             Arc::new(InMemoryAuthorizationCodeStore::new()),
-            Arc::new(KeyManager::new()),
+            Arc::new(KeyManager::new().expect("key manager should be created")),
             Arc::new(TestClaimsProvider),
             Arc::new(InMemoryInteractionStore::new()),
         )
@@ -533,7 +533,7 @@ mod tests {
         let config =
             ProviderConfig::new("https://id.example.com").expect("test issuer should be valid");
 
-        let signing_keys = Arc::new(KeyManager::new());
+        let signing_keys = Arc::new(KeyManager::new().expect("key manager should be created"));
 
         let provider = OidcProvider::new(
             config,
