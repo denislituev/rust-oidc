@@ -91,12 +91,7 @@ impl AuthorizationCodeStore for InMemoryAuthorizationCodeStore {
 }
 
 fn verify_code_verifier(code_verifier: &str, code_challenge: &str) -> bool {
-    let is_valid = (43..=128).contains(&code_verifier.len())
-        && code_verifier
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'));
-
-    if !is_valid {
+    if !super::is_valid_code_verifier(code_verifier) {
         return false;
     }
 

@@ -99,6 +99,13 @@ pub fn generate_code() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
+pub(crate) fn is_valid_code_verifier(code_verifier: &str) -> bool {
+    (43..=128).contains(&code_verifier.len())
+        && code_verifier
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'))
+}
+
 pub mod memory;
 #[cfg(test)]
 mod tests {
@@ -143,5 +150,33 @@ mod tests {
         let result = issue(&validated_request(), "user-1", u64::MAX, 1);
 
         assert!(matches!(result, Err(AuthCodeError::ExpiryOverflow)));
+    }
+
+    #[test]
+    fn accepts_code_verifier_at_minimum_length() {
+        assert!(super::is_valid_code_verifier(&"v".repeat(43)));
+    }
+
+    #[test]
+    fn accepts_code_verifier_at_maximum_length() {
+        assert!(super::is_valid_code_verifier(&"v".repeat(128)));
+    }
+
+    #[test]
+    fn rejects_code_verifier_shorter_than_43_characters() {
+        assert!(!super::is_valid_code_verifier(&"v".repeat(42)));
+    }
+
+    #[test]
+    fn rejects_code_verifier_longer_than_128_characters() {
+        assert!(!super::is_valid_code_verifier(&"v".repeat(129)));
+    }
+
+    #[test]
+    fn rejects_code_verifier_with_invalid_characters() {
+        assert!(!super::is_valid_code_verifier(&format!(
+            "{}=",
+            "v".repeat(42)
+        )));
     }
 }

@@ -11,6 +11,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::auth_code::AuthorizationGrant;
+use crate::auth_code::is_valid_code_verifier;
 use crate::client::{Client, TokenEndpointAuthMethod};
 use crate::config::ProviderConfig;
 use crate::crypto::SigningKeyProvider;
@@ -178,7 +179,7 @@ pub fn validate_token_request(token_request: &TokenRequest) -> Result<(), TokenE
 
     if token_request.code.trim().is_empty()
         || token_request.redirect_uri.trim().is_empty()
-        || token_request.code_verifier.is_empty()
+        || !is_valid_code_verifier(&token_request.code_verifier)
     {
         return Err(TokenError::InvalidRequest);
     }
@@ -234,10 +235,14 @@ pub fn parse_from(body: &str) -> Result<TokenRequest, serde_urlencoded::de::Erro
 }
 
 pub fn verify_code_verifier(code_verifier: &str, code_challenge: &str) -> bool {
+    if !is_valid_code_verifier(code_verifier) {
+        return false;
+    }
+
     let hash = Sha256::digest(code_verifier.as_bytes());
     let challenge = URL_SAFE_NO_PAD.encode(hash);
 
-    challenge == code_challenge
+    challenge.as_bytes().ct_eq(code_challenge.as_bytes()).into()
 }
 
 pub async fn generate_id_token<K: SigningKeyProvider + ?Sized>(
@@ -372,13 +377,6 @@ pub fn current_timestamp() -> Result<u64, String> {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .map_err(|error| error.to_string())
-}
-
-pub fn is_valid_code_verifier(verifier: &str) -> bool {
-    (43..=128).contains(&verifier.len())
-        && verifier
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'))
 }
 
 #[cfg(test)]
