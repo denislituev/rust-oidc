@@ -66,6 +66,36 @@ impl std::error::Error for CompleteInteractionError {
 }
 
 #[derive(Debug)]
+pub enum UserInfoError {
+    InvalidToken,
+    ClaimsProvider(crate::BoxError),
+}
+
+impl UserInfoError {
+    pub fn oauth_code(&self) -> &'static str {
+        match self {
+            Self::InvalidToken => "invalid_token",
+            Self::ClaimsProvider(_) => "server_error",
+        }
+    }
+}
+
+impl fmt::Display for UserInfoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.oauth_code())
+    }
+}
+
+impl std::error::Error for UserInfoError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ClaimsProvider(error) => Some(error.as_ref()),
+            Self::InvalidToken => None,
+        }
+    }
+}
+
+#[derive(Debug)]
 pub enum TokenEndpointError {
     InvalidClient,
     UnauthorizedClient,
@@ -309,6 +339,41 @@ impl OidcProvider {
             .await
             .map_err(TokenEndpointError::TokenGeneration)
     }
+
+    pub async fn userinfo(
+        &self,
+        access_token: &str,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, UserInfoError> {
+        let access_token_claims =
+            token::validate_access_token(self.signing_keys.as_ref(), access_token, &self.config)
+                .await
+                .map_err(|_| UserInfoError::InvalidToken)?;
+
+        let requested_claims =
+            crate::claims::requested_claims_for_scopes(&access_token_claims.scope);
+
+        let user_claims = self
+            .user_claims
+            .claims_for(&access_token_claims.sub, &requested_claims)
+            .await
+            .map_err(UserInfoError::ClaimsProvider)?
+            .ok_or(UserInfoError::InvalidToken)?;
+
+        let mut response = serde_json::Map::new();
+
+        for claim_name in requested_claims {
+            if let Some(value) = user_claims.claims.get(&claim_name) {
+                response.insert(claim_name, value.clone());
+            }
+        }
+
+        response.insert(
+            "sub".to_string(),
+            serde_json::Value::String(access_token_claims.sub),
+        );
+
+        Ok(response)
+    }
 }
 
 #[derive(Debug)]
@@ -430,6 +495,82 @@ mod tests {
             Arc::new(TestClaimsProvider),
             Arc::new(InMemoryInteractionStore::new()),
         )
+    }
+
+    struct TestProfileClaimsProvider;
+
+    #[async_trait]
+    impl UserClaimsProvider for TestProfileClaimsProvider {
+        async fn claims_for(
+            &self,
+            _subject: &str,
+            _requested_claims: &[String],
+        ) -> Result<Option<UserClaims>, crate::BoxError> {
+            let claims = serde_json::Map::from_iter([
+                ("name".to_string(), serde_json::json!("Test User")),
+                ("email".to_string(), serde_json::json!("user@example.com")),
+                ("admin".to_string(), serde_json::json!(true)),
+                ("sub".to_string(), serde_json::json!("wrong-subject")),
+            ]);
+
+            Ok(Some(UserClaims { claims }))
+        }
+    }
+
+    #[tokio::test]
+    async fn userinfo_rejects_an_invalid_access_token() {
+        let provider = provider();
+
+        let result = provider.userinfo("invalid-token").await;
+
+        assert!(matches!(result, Err(super::UserInfoError::InvalidToken)));
+    }
+
+    #[tokio::test]
+    async fn userinfo_returns_only_claims_allowed_by_access_token_scope() {
+        use crate::token::{current_timestamp, generate_access_token};
+
+        let config =
+            ProviderConfig::new("https://id.example.com").expect("test issuer should be valid");
+
+        let signing_keys = Arc::new(KeyManager::new());
+
+        let provider = OidcProvider::new(
+            config,
+            Arc::new(
+                InMemoryClientRepository::new(vec![test_client()])
+                    .expect("test client should be valid"),
+            ),
+            Arc::new(InMemoryAuthorizationCodeStore::new()),
+            signing_keys.clone(),
+            Arc::new(TestProfileClaimsProvider),
+            Arc::new(InMemoryInteractionStore::new()),
+        );
+
+        let now = current_timestamp().expect("system clock should be after Unix epoch");
+
+        let access_token = generate_access_token(
+            signing_keys.as_ref(),
+            "client-a",
+            "user-1",
+            "openid profile",
+            provider.config(),
+            now,
+        )
+        .await
+        .expect("access token should be generated");
+
+        let userinfo = provider
+            .userinfo(&access_token)
+            .await
+            .expect("userinfo request should succeed");
+
+        assert_eq!(userinfo.get("sub"), Some(&serde_json::json!("user-1")));
+
+        assert_eq!(userinfo.get("name"), Some(&serde_json::json!("Test User")));
+
+        assert!(userinfo.get("email").is_none());
+        assert!(userinfo.get("admin").is_none());
     }
 
     #[tokio::test]
