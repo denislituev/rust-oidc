@@ -46,6 +46,7 @@ pub enum KeyManagerError {
     Sign(rsa::signature::Error),
     ExportPublicKey(rsa::pkcs8::spki::Error),
     LockPoisoned,
+    ActiveKeyCannotBeRemoved,
 }
 
 impl Display for KeyManagerError {
@@ -58,6 +59,9 @@ impl Display for KeyManagerError {
                 write!(formatter, "Public key export failed: {error}")
             }
             Self::LockPoisoned => write!(formatter, "Key manager lock was poisoned"),
+            Self::ActiveKeyCannotBeRemoved => {
+                write!(formatter, "The active signing key cannot be removed")
+            }
         }
     }
 }
@@ -69,7 +73,7 @@ impl std::error::Error for KeyManagerError {
             Self::Generate(error) => Some(error),
             Self::Sign(error) => Some(error),
             Self::ExportPublicKey(error) => Some(error),
-            Self::LockPoisoned => None,
+            Self::LockPoisoned | Self::ActiveKeyCannotBeRemoved => None,
         }
     }
 }
@@ -155,5 +159,24 @@ impl KeyManager {
         key.public_key
             .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
             .map_err(KeyManagerError::ExportPublicKey)
+    }
+
+    /// Removes a retired signing key.
+    ///
+    /// The active key cannot be removed.
+    ///
+    /// The caller is responsible for ensuring that no valid tokens
+    /// signed with this key remain before removing it.
+    pub fn remove_retired_key(&self, key_id: &str) -> Result<bool, KeyManagerError> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| KeyManagerError::LockPoisoned)?;
+
+        if state.active_key_id == key_id {
+            return Err(KeyManagerError::ActiveKeyCannotBeRemoved);
+        }
+
+        Ok(state.keys.remove(key_id).is_some())
     }
 }

@@ -149,6 +149,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn removes_retired_key_from_jwks() {
+        let manager = KeyManager::new().expect("key manager should be created");
+
+        let old_key_id = manager.active_key_id().await.unwrap();
+        let new_key_id = manager.rotate().expect("rotation should succeed");
+
+        assert!(manager.remove_retired_key(&old_key_id).unwrap());
+
+        let jwks = manager.jwks().await.unwrap();
+
+        assert_eq!(jwks.keys.len(), 1);
+        assert_eq!(jwks.keys[0].kid, new_key_id);
+
+        let result = manager.sign_rs256(&old_key_id, &signing_input()).await;
+
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn cannot_remove_active_key() {
+        let manager = KeyManager::new().expect("key manager should be created");
+
+        let active_key_id = manager.active_key_id().await.unwrap();
+
+        let error = manager.remove_retired_key(&active_key_id).unwrap_err();
+
+        assert!(matches!(error, KeyManagerError::ActiveKeyCannotBeRemoved));
+
+        let jwks = manager.jwks().await.unwrap();
+
+        assert_eq!(jwks.keys.len(), 1);
+        assert_eq!(jwks.keys[0].kid, active_key_id);
+    }
+
+    #[test]
+    fn removing_unknown_key_returns_false() {
+        let manager = KeyManager::new().expect("key manager should be created");
+
+        assert!(!manager.remove_retired_key("unknown-key").unwrap());
+    }
+
+    #[tokio::test]
     async fn signature_verifies_with_the_public_key_published_in_jwks() {
         let manager = KeyManager::new().expect("key manager should be created");
         let signing_input = signing_input();
