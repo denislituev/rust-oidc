@@ -30,7 +30,13 @@ pub fn metadata(provider_config: &ProviderConfig) -> ProviderMetadata {
         response_types_supported: vec!["code".to_string()],
         subject_types_supported: vec!["public".to_string()],
         id_token_signing_alg_values_supported: vec!["RS256".to_string()],
-        scopes_supported: vec!["openid".to_string(), "profile".to_string()],
+        scopes_supported: vec![
+            "openid".to_string(),
+            "profile".to_string(),
+            "email".to_string(),
+            "address".to_string(),
+            "phone".to_string(),
+        ],
         grant_types_supported: vec!["authorization_code".to_string()],
         code_challenge_methods_supported: vec!["S256".to_string()],
         token_endpoint_auth_methods_supported: vec![
@@ -38,7 +44,28 @@ pub fn metadata(provider_config: &ProviderConfig) -> ProviderMetadata {
             "client_secret_post".to_string(),
             "client_secret_basic".to_string(),
         ],
-        claims_supported: vec!["sub".to_string(), "preferred_username".to_string()],
+        claims_supported: vec![
+            "sub".to_string(),
+            "name".to_string(),
+            "family_name".to_string(),
+            "given_name".to_string(),
+            "middle_name".to_string(),
+            "nickname".to_string(),
+            "preferred_username".to_string(),
+            "profile".to_string(),
+            "picture".to_string(),
+            "website".to_string(),
+            "gender".to_string(),
+            "birthdate".to_string(),
+            "zoneinfo".to_string(),
+            "locale".to_string(),
+            "updated_at".to_string(),
+            "email".to_string(),
+            "email_verified".to_string(),
+            "address".to_string(),
+            "phone_number".to_string(),
+            "phone_number_verified".to_string(),
+        ],
     }
 }
 
@@ -79,7 +106,7 @@ mod tests {
         );
         assert_eq!(
             value["scopes_supported"],
-            serde_json::json!(["openid", "profile"])
+            serde_json::json!(["openid", "profile", "email", "address", "phone"])
         );
         assert_eq!(
             value["grant_types_supported"],
@@ -95,7 +122,28 @@ mod tests {
         );
         assert_eq!(
             value["claims_supported"],
-            serde_json::json!(["sub", "preferred_username"])
+            serde_json::json!([
+                "sub",
+                "name",
+                "family_name",
+                "given_name",
+                "middle_name",
+                "nickname",
+                "preferred_username",
+                "profile",
+                "picture",
+                "website",
+                "gender",
+                "birthdate",
+                "zoneinfo",
+                "locale",
+                "updated_at",
+                "email",
+                "email_verified",
+                "address",
+                "phone_number",
+                "phone_number_verified"
+            ])
         );
     }
 }
