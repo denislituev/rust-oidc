@@ -32,14 +32,14 @@ impl AuthorizationRedirect {
 }
 
 #[derive(Debug)]
-pub enum CompleteInteractionError {
+pub enum AuthorizationCompletionError {
     InvalidSubject,
     AuthorizationCode(crate::auth_code::AuthCodeError),
     AuthorizationCodeStore(crate::BoxError),
     InvalidRedirectUri(url::ParseError),
 }
 
-impl fmt::Display for CompleteInteractionError {
+impl fmt::Display for AuthorizationCompletionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidSubject => f.write_str("subject must not be empty"),
@@ -56,7 +56,7 @@ impl fmt::Display for CompleteInteractionError {
     }
 }
 
-impl std::error::Error for CompleteInteractionError {
+impl std::error::Error for AuthorizationCompletionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::AuthorizationCode(error) => Some(error),
@@ -66,6 +66,9 @@ impl std::error::Error for CompleteInteractionError {
         }
     }
 }
+
+/// Backwards-compatible name for authorization completion errors.
+pub type CompleteInteractionError = AuthorizationCompletionError;
 
 #[derive(Debug)]
 pub enum UserInfoError {
@@ -282,34 +285,37 @@ impl OidcProvider {
         manager.resume(id, browser_binding, now)
     }
 
-    /// Completes an interaction and issues an authorization code.
-    pub async fn complete_interaction(
+    /// Completes an authorization request and issues an authorization code.
+    ///
+    /// This method can be used both after an interaction and when the user
+    /// is already authenticated and no interaction is required.
+    pub async fn complete_authorization(
         &self,
-        context: InteractionContext,
+        request: &ValidatedAuthorizeRequest,
         subject: &str,
         now: u64,
-    ) -> Result<AuthorizationRedirect, CompleteInteractionError> {
+    ) -> Result<AuthorizationRedirect, AuthorizationCompletionError> {
         if subject.trim().is_empty() {
-            return Err(CompleteInteractionError::InvalidSubject);
+            return Err(AuthorizationCompletionError::InvalidSubject);
         }
 
         let authorization_code = crate::auth_code::issue(
-            context.request(),
+            request,
             subject,
             now,
             self.config.authorization_code_lifetime_seconds,
         )
-        .map_err(CompleteInteractionError::AuthorizationCode)?;
+        .map_err(AuthorizationCompletionError::AuthorizationCode)?;
 
-        let mut redirect_url = Url::parse(context.request().redirect_uri())
-            .map_err(CompleteInteractionError::InvalidRedirectUri)?;
+        let mut redirect_url = Url::parse(request.redirect_uri())
+            .map_err(AuthorizationCompletionError::InvalidRedirectUri)?;
 
         {
             let mut query = redirect_url.query_pairs_mut();
 
             query.append_pair("code", &authorization_code.code);
 
-            if let Some(state) = context.request().state() {
+            if let Some(state) = request.state() {
                 query.append_pair("state", state);
             }
         }
@@ -317,11 +323,22 @@ impl OidcProvider {
         self.authorization_codes
             .save(authorization_code)
             .await
-            .map_err(CompleteInteractionError::AuthorizationCodeStore)?;
+            .map_err(AuthorizationCompletionError::AuthorizationCodeStore)?;
 
         Ok(AuthorizationRedirect {
             url: redirect_url.into(),
         })
+    }
+
+    /// Completes an interaction and issues an authorization code.
+    pub async fn complete_interaction(
+        &self,
+        context: InteractionContext,
+        subject: &str,
+        now: u64,
+    ) -> Result<AuthorizationRedirect, CompleteInteractionError> {
+        self.complete_authorization(context.request(), subject, now)
+            .await
     }
 
     pub async fn exchange_token(
@@ -620,6 +637,34 @@ mod tests {
 
         assert!(userinfo.get("email").is_none());
         assert!(userinfo.get("admin").is_none());
+    }
+
+    #[tokio::test]
+    async fn completes_authorization_without_interaction() {
+        use url::Url;
+
+        let (provider, _) = provider_with_code_store();
+
+        let mut request = authorize_request("client-a");
+        request.prompt = Some("none".to_string());
+
+        let validated = provider
+            .validate_authorize_request(&request)
+            .await
+            .expect("authorization request should validate");
+
+        let redirect = provider
+            .complete_authorization(&validated, "user-1", 100)
+            .await
+            .expect("authorization should complete without interaction");
+
+        let redirect_url = Url::parse(redirect.url()).expect("redirect URL should be valid");
+
+        let query: std::collections::HashMap<_, _> =
+            redirect_url.query_pairs().into_owned().collect();
+
+        assert!(query.get("code").is_some_and(|code| !code.is_empty()));
+        assert_eq!(query.get("state").map(String::as_str), Some("state-value"));
     }
 
     #[tokio::test]
