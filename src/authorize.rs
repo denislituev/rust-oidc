@@ -1,6 +1,14 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prompt {
+    None,
+    Login,
+    Consent,
+    SelectAccount,
+}
+
 #[derive(Debug)]
 pub enum AuthorizationError {
     InvalidRequest,
@@ -49,7 +57,7 @@ pub struct ValidatedAuthorizeRequest {
     pub(crate) scope: String,
     pub(crate) state: Option<String>,
     pub(crate) nonce: Option<String>,
-    pub(crate) prompt: Option<String>,
+    pub(crate) prompts: Vec<Prompt>,
     pub(crate) code_challenge: String,
 }
 
@@ -78,8 +86,8 @@ impl ValidatedAuthorizeRequest {
         self.nonce.as_deref()
     }
 
-    pub fn prompt(&self) -> Option<&str> {
-        self.prompt.as_deref()
+    pub fn prompts(&self) -> &[Prompt] {
+        &self.prompts
     }
 
     pub fn code_challenge(&self) -> &str {
@@ -89,6 +97,38 @@ impl ValidatedAuthorizeRequest {
 
 pub fn parse_query(query: &str) -> Result<AuthorizeRequest, serde_urlencoded::de::Error> {
     serde_urlencoded::from_str(query)
+}
+
+fn parse_prompts(value: Option<&str>) -> Result<Vec<Prompt>, AuthorizationError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+
+    let values: Vec<&str> = value.split_whitespace().collect();
+
+    if values.is_empty() {
+        return Err(AuthorizationError::InvalidRequest);
+    }
+
+    let mut prompts = Vec::new();
+
+    for value in values {
+        let prompt = match value {
+            "none" => Prompt::None,
+            "login" => Prompt::Login,
+            "consent" => Prompt::Consent,
+            "select_account" => Prompt::SelectAccount,
+            _ => return Err(AuthorizationError::InvalidRequest),
+        };
+
+        prompts.push(prompt);
+    }
+
+    if prompts.contains(&Prompt::None) && prompts.len() > 1 {
+        return Err(AuthorizationError::InvalidRequest);
+    }
+
+    Ok(prompts)
 }
 
 pub fn validate(
@@ -105,6 +145,8 @@ pub fn validate(
     if request.redirect_uri.is_empty() {
         return Err(AuthorizationError::InvalidRequest);
     };
+
+    let prompts = parse_prompts(request.prompt.as_deref())?;
 
     if !request
         .scope
@@ -138,7 +180,7 @@ pub fn validate(
         scope: request.scope.clone(),
         state: request.state.clone(),
         nonce: request.nonce.clone(),
-        prompt: request.prompt.clone(),
+        prompts: prompts,
         code_challenge: code_challenge.to_string(),
     })
 }
@@ -191,7 +233,7 @@ pub fn granted_scopes(scopes: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AuthorizationError, AuthorizeRequest, ValidatedAuthorizeRequest, allowed_scopes,
+        AuthorizationError, AuthorizeRequest, Prompt, ValidatedAuthorizeRequest, allowed_scopes,
         granted_scopes, validate, validate_for_client,
     };
 
@@ -203,7 +245,7 @@ mod tests {
             scope: "openid profile".to_string(),
             state: None,
             nonce: None,
-            prompt: None,
+            prompts: Vec::new(),
             code_challenge: "A".repeat(43),
         }
     }
@@ -371,7 +413,7 @@ mod tests {
         assert_eq!(validated.scope, "openid");
         assert_eq!(validated.state.as_deref(), Some("state-value"));
         assert_eq!(validated.nonce.as_deref(), Some("nonce-value"));
-        assert_eq!(validated.prompt.as_deref(), Some("login"));
+        assert_eq!(validated.prompts(), &[Prompt::Login]);
         assert_eq!(validated.code_challenge, challenge);
     }
 

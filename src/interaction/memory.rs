@@ -83,7 +83,7 @@ mod tests {
                 scope: "openid".to_string(),
                 state: None,
                 nonce: None,
-                prompt: None,
+                prompts: Vec::new(),
                 code_challenge: "challenge".to_string(),
             },
             browser_binding_hash: [1_u8; 32],

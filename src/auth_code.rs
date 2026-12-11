@@ -120,7 +120,7 @@ mod tests {
             scope: "openid profile openid".to_string(),
             state: Some("state-value".to_string()),
             nonce: Some("nonce-value".to_string()),
-            prompt: None,
+            prompts: Vec::new(),
             code_challenge: "A".repeat(43),
         }
     }

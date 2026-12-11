@@ -210,7 +210,7 @@ mod tests {
             scope: "openid profile".to_string(),
             state: Some("client-state".to_string()),
             nonce: Some("test-nonce".to_string()),
-            prompt: None,
+            prompts: Vec::new(),
             code_challenge: "valid-challenge".to_string(),
         }
     }
