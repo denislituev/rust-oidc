@@ -109,6 +109,15 @@ impl ValidatedAuthorizeRequest {
     pub fn requires_interaction(&self) -> bool {
         self.requires_login() || self.requires_consent() || self.requires_account_selection()
     }
+
+    pub fn unmet_prompts(&self, completed: &[Prompt]) -> Vec<Prompt> {
+        self.prompts
+            .iter()
+            .copied()
+            .filter(|prompt| *prompt != Prompt::None)
+            .filter(|prompt| !completed.contains(prompt))
+            .collect()
+    }
 }
 
 pub fn parse_query(query: &str) -> Result<AuthorizeRequest, serde_urlencoded::de::Error> {
@@ -362,6 +371,35 @@ mod tests {
             AuthorizationError::InvalidScope.oauth_code(),
             "invalid_scope"
         );
+    }
+
+    #[test]
+    fn returns_unmet_prompts() {
+        let mut request = validated_authorize_request();
+        request.prompts = vec![Prompt::Login, Prompt::Consent];
+
+        assert_eq!(
+            request.unmet_prompts(&[]),
+            vec![Prompt::Login, Prompt::Consent]
+        );
+
+        assert_eq!(
+            request.unmet_prompts(&[Prompt::Login]),
+            vec![Prompt::Consent]
+        );
+
+        assert_eq!(
+            request.unmet_prompts(&[Prompt::Login, Prompt::Consent]),
+            Vec::<Prompt>::new()
+        );
+    }
+
+    #[test]
+    fn prompt_none_has_no_unmet_prompts() {
+        let mut request = validated_authorize_request();
+        request.prompts = vec![Prompt::None];
+
+        assert!(request.unmet_prompts(&[]).is_empty());
     }
 
     #[test]

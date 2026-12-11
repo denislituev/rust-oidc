@@ -1,5 +1,7 @@
 pub use crate::authorize::{AuthorizeRequest, ValidatedAuthorizeRequest};
 
+use crate::authorize::Prompt;
+
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::{RngCore, rngs::OsRng};
 use sha2::{Digest, Sha256};
@@ -20,6 +22,71 @@ pub enum InteractionKind {
 
     /// The user must select an account.
     SelectAccount,
+}
+
+#[derive(Debug)]
+pub struct AuthorizationProgress {
+    request: ValidatedAuthorizeRequest,
+    completed_prompts: Vec<Prompt>,
+}
+
+impl AuthorizationProgress {
+    pub fn new(request: ValidatedAuthorizeRequest) -> Self {
+        Self {
+            request,
+            completed_prompts: Vec::new(),
+        }
+    }
+
+    pub fn request(&self) -> &ValidatedAuthorizeRequest {
+        &self.request
+    }
+
+    pub fn complete_interaction(&mut self, kind: InteractionKind) -> bool {
+        let Some(prompt) = self
+            .request
+            .prompts()
+            .iter()
+            .copied()
+            .find(|prompt| kind.satisfies_prompt(*prompt))
+        else {
+            return false;
+        };
+
+        if self.completed_prompts.contains(&prompt) {
+            return false;
+        }
+
+        self.completed_prompts.push(prompt);
+        true
+    }
+
+    pub fn unmet_prompts(&self) -> Vec<Prompt> {
+        self.request
+            .prompts()
+            .iter()
+            .copied()
+            .filter(|prompt| *prompt != Prompt::None)
+            .filter(|prompt| !self.completed_prompts.contains(prompt))
+            .collect()
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.unmet_prompts().is_empty()
+    }
+}
+
+impl InteractionKind {
+    pub fn satisfies_prompt(&self, prompt: crate::authorize::Prompt) -> bool {
+        use crate::authorize::Prompt;
+
+        match prompt {
+            Prompt::None => false,
+            Prompt::Login => matches!(self, Self::Login | Self::Reauthenticate),
+            Prompt::Consent => matches!(self, Self::Consent),
+            Prompt::SelectAccount => matches!(self, Self::SelectAccount),
+        }
+    }
 }
 
 /// Identifies an authorization request waiting for user interaction.
@@ -222,6 +289,31 @@ mod tests {
         let result = InteractionManager::new(store, 0);
 
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn interaction_kind_satisfies_matching_prompts() {
+        use super::InteractionKind;
+        use crate::authorize::Prompt;
+
+        let cases = [
+            (InteractionKind::Login, Prompt::Login, true),
+            (InteractionKind::Reauthenticate, Prompt::Login, true),
+            (InteractionKind::Consent, Prompt::Consent, true),
+            (InteractionKind::SelectAccount, Prompt::SelectAccount, true),
+            (InteractionKind::Login, Prompt::Consent, false),
+            (InteractionKind::Consent, Prompt::Login, false),
+            (InteractionKind::SelectAccount, Prompt::Login, false),
+            (InteractionKind::Login, Prompt::None, false),
+        ];
+
+        for (kind, prompt, expected) in cases {
+            assert_eq!(
+                kind.satisfies_prompt(prompt),
+                expected,
+                "unexpected result for {kind:?} and {prompt:?}"
+            );
+        }
     }
 
     #[test]

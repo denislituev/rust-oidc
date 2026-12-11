@@ -12,6 +12,7 @@ pub mod token;
 mod provider;
 
 pub use config::ProviderConfig;
+pub use interaction::AuthorizationProgress;
 pub use provider::{
     AuthorizationCompletionError, AuthorizationRedirect, AuthorizeError, BeginInteractionError,
     CompleteInteractionError, OidcProvider, TokenEndpointError, UserInfoError,
