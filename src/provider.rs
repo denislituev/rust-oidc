@@ -3,7 +3,9 @@ use std::sync::Arc;
 use url::Url;
 
 use crate::auth_code::{AuthorizationCodeRedemption, AuthorizationCodeStore};
-use crate::authorize::{self, AuthorizationError, AuthorizeRequest, ValidatedAuthorizeRequest};
+use crate::authorize::{
+    self, AuthorizationError, AuthorizeRequest, Prompt, ValidatedAuthorizeRequest,
+};
 use crate::claims::UserClaimsProvider;
 use crate::client::ClientRepository;
 use crate::config::ProviderConfig;
@@ -140,6 +142,40 @@ impl std::error::Error for TokenEndpointError {
     }
 }
 
+#[derive(Debug)]
+pub enum BeginInteractionError {
+    LoginRequired,
+    ConsentRequired,
+    AccountSelectionRequired,
+    Store(InteractionStoreError),
+}
+
+impl BeginInteractionError {
+    pub fn oauth_code(&self) -> &'static str {
+        match self {
+            Self::LoginRequired => "login_required",
+            Self::ConsentRequired => "consent_required",
+            Self::AccountSelectionRequired => "account_selection_required",
+            Self::Store(_) => "server_error",
+        }
+    }
+}
+
+impl fmt::Display for BeginInteractionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.oauth_code())
+    }
+}
+
+impl std::error::Error for BeginInteractionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Store(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
 pub struct OidcProvider {
     config: ProviderConfig,
     clients: Arc<dyn ClientRepository>,
@@ -209,13 +245,26 @@ impl OidcProvider {
         request: ValidatedAuthorizeRequest,
         kind: InteractionKind,
         now: u64,
-    ) -> Result<InteractionRequired, InteractionStoreError> {
+    ) -> Result<InteractionRequired, BeginInteractionError> {
+        if request.prompts().contains(&Prompt::None) {
+            return Err(match kind {
+                InteractionKind::Login | InteractionKind::Reauthenticate => {
+                    BeginInteractionError::LoginRequired
+                }
+                InteractionKind::Consent => BeginInteractionError::ConsentRequired,
+                InteractionKind::SelectAccount => BeginInteractionError::AccountSelectionRequired,
+            });
+        }
+
         let manager = InteractionManager::new(
             Arc::clone(&self.interactions),
             self.config.interaction_lifetime_seconds,
-        )?;
+        )
+        .map_err(BeginInteractionError::Store)?;
 
-        manager.begin(request, kind, now)
+        manager
+            .begin(request, kind, now)
+            .map_err(BeginInteractionError::Store)
     }
 
     /// Resumes and consumes a pending interaction.
@@ -647,6 +696,34 @@ mod tests {
             .expect("interaction storage should work");
 
         assert!(second.is_none());
+    }
+
+    #[tokio::test]
+    async fn prompt_none_returns_the_matching_interaction_error() {
+        let cases = [
+            (InteractionKind::Login, "login_required"),
+            (InteractionKind::Reauthenticate, "login_required"),
+            (InteractionKind::Consent, "consent_required"),
+            (InteractionKind::SelectAccount, "account_selection_required"),
+        ];
+
+        for (kind, expected_error) in cases {
+            let provider = provider();
+
+            let mut request = authorize_request("client-a");
+            request.prompt = Some("none".to_string());
+
+            let validated = provider
+                .validate_authorize_request(&request)
+                .await
+                .expect("authorization request should validate");
+
+            let error = provider
+                .begin_interaction(validated, kind, 100)
+                .expect_err("prompt=none must not start an interaction");
+
+            assert_eq!(error.oauth_code(), expected_error);
+        }
     }
 
     #[tokio::test]

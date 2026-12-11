@@ -349,6 +349,59 @@ mod tests {
     }
 
     #[test]
+    fn parses_supported_prompt_values() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+        let challenge = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+
+        let cases = [
+            ("none", vec![Prompt::None]),
+            ("login", vec![Prompt::Login]),
+            ("consent", vec![Prompt::Consent]),
+            ("select_account", vec![Prompt::SelectAccount]),
+        ];
+
+        for (value, expected) in cases {
+            let mut request = authorize_request(&challenge);
+            request.prompt = Some(value.to_string());
+
+            let validated = validate(&request).expect("supported prompt value should be valid");
+
+            assert_eq!(validated.prompts(), expected);
+        }
+    }
+
+    #[test]
+    fn parses_multiple_prompt_values() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+        let challenge = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+        let mut request = authorize_request(&challenge);
+
+        request.prompt = Some("login consent".to_string());
+
+        let validated = validate(&request).expect("multiple supported prompts should be valid");
+
+        assert_eq!(validated.prompts(), &[Prompt::Login, Prompt::Consent]);
+    }
+
+    #[test]
+    fn rejects_invalid_prompt_combinations() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+        let challenge = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+
+        for value in ["unknown", "", "none login", "none consent"] {
+            let mut request = authorize_request(&challenge);
+            request.prompt = Some(value.to_string());
+
+            let error = validate(&request).expect_err("invalid prompt should be rejected");
+
+            assert_eq!(error.oauth_code(), "invalid_request", "prompt: {value}");
+        }
+    }
+
+    #[test]
     fn validate_returns_typed_oauth_errors() {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
