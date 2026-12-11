@@ -93,6 +93,22 @@ impl ValidatedAuthorizeRequest {
     pub fn code_challenge(&self) -> &str {
         &self.code_challenge
     }
+
+    pub fn requires_login(&self) -> bool {
+        self.prompts.contains(&Prompt::Login)
+    }
+
+    pub fn requires_consent(&self) -> bool {
+        self.prompts.contains(&Prompt::Consent)
+    }
+
+    pub fn requires_account_selection(&self) -> bool {
+        self.prompts.contains(&Prompt::SelectAccount)
+    }
+
+    pub fn requires_interaction(&self) -> bool {
+        self.requires_login() || self.requires_consent() || self.requires_account_selection()
+    }
 }
 
 pub fn parse_query(query: &str) -> Result<AuthorizeRequest, serde_urlencoded::de::Error> {
@@ -346,6 +362,33 @@ mod tests {
             AuthorizationError::InvalidScope.oauth_code(),
             "invalid_scope"
         );
+    }
+
+    #[test]
+    fn detects_required_interactions_from_prompts() {
+        use super::Prompt;
+
+        let cases = [
+            (vec![Prompt::Login], true, false, false),
+            (vec![Prompt::Consent], false, true, false),
+            (vec![Prompt::SelectAccount], false, false, true),
+            (vec![Prompt::None], false, false, false),
+            (vec![Prompt::Login, Prompt::Consent], true, true, false),
+            (vec![], false, false, false),
+        ];
+
+        for (prompts, login, consent, account_selection) in cases {
+            let mut request = validated_authorize_request();
+            request.prompts = prompts;
+
+            assert_eq!(request.requires_login(), login);
+            assert_eq!(request.requires_consent(), consent);
+            assert_eq!(request.requires_account_selection(), account_selection);
+            assert_eq!(
+                request.requires_interaction(),
+                login || consent || account_selection
+            );
+        }
     }
 
     #[test]
