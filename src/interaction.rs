@@ -31,7 +31,7 @@ pub struct AuthorizationProgress {
 }
 
 impl AuthorizationProgress {
-    pub fn new(request: ValidatedAuthorizeRequest) -> Self {
+    pub(crate) fn new(request: ValidatedAuthorizeRequest) -> Self {
         Self {
             request,
             completed_prompts: Vec::new(),
@@ -42,44 +42,50 @@ impl AuthorizationProgress {
         &self.request
     }
 
-    pub fn complete_interaction(&mut self, kind: InteractionKind) -> bool {
+    pub(crate) fn complete_interaction(&mut self, kind: &InteractionKind) -> bool {
         let Some(prompt) = self
-            .request
-            .prompts()
-            .iter()
-            .copied()
-            .find(|prompt| kind.satisfies_prompt(*prompt))
+            .unmet_prompts()
+            .into_iter()
+            .find(|prompt| kind.satisfies_prompt(prompt))
         else {
             return false;
         };
-
-        if self.completed_prompts.contains(&prompt) {
-            return false;
-        }
 
         self.completed_prompts.push(prompt);
         true
     }
 
     pub fn unmet_prompts(&self) -> Vec<Prompt> {
-        self.request
-            .prompts()
-            .iter()
-            .copied()
-            .filter(|prompt| *prompt != Prompt::None)
-            .filter(|prompt| !self.completed_prompts.contains(prompt))
-            .collect()
+        self.request.unmet_prompts(&self.completed_prompts)
     }
 
     pub fn is_complete(&self) -> bool {
         self.unmet_prompts().is_empty()
     }
+
+    pub(crate) fn can_start_with(&self, kind: &InteractionKind) -> bool {
+        let unmet = self.unmet_prompts();
+
+        // Without explicit prompt requirements, the host may request
+        // an interaction because its own authentication policy requires it.
+        if unmet.is_empty() {
+            return true;
+        }
+
+        unmet.iter().any(|prompt| kind.satisfies_prompt(prompt))
+    }
+
+    pub(crate) fn can_continue_with(&self, kind: &InteractionKind) -> bool {
+        !self.is_complete()
+            && self
+                .unmet_prompts()
+                .iter()
+                .any(|prompt| kind.satisfies_prompt(prompt))
+    }
 }
 
 impl InteractionKind {
-    pub fn satisfies_prompt(&self, prompt: crate::authorize::Prompt) -> bool {
-        use crate::authorize::Prompt;
-
+    pub fn satisfies_prompt(&self, prompt: &Prompt) -> bool {
         match prompt {
             Prompt::None => false,
             Prompt::Login => matches!(self, Self::Login | Self::Reauthenticate),
@@ -117,7 +123,7 @@ pub struct InteractionRequired {
 pub struct InteractionContext {
     id: InteractionId,
     kind: InteractionKind,
-    request: ValidatedAuthorizeRequest,
+    progress: AuthorizationProgress,
     browser_binding_hash: [u8; 32],
     expires_at: u64,
 }
@@ -132,11 +138,15 @@ impl InteractionContext {
     }
 
     pub fn request(&self) -> &ValidatedAuthorizeRequest {
-        &self.request
+        &self.progress.request()
     }
 
     pub fn expires_at(&self) -> u64 {
         self.expires_at
+    }
+
+    pub(crate) fn into_parts(self) -> (InteractionKind, AuthorizationProgress) {
+        (self.kind, self.progress)
     }
 }
 
@@ -199,7 +209,7 @@ impl<S: InteractionStore + ?Sized> InteractionManager<S> {
 
     pub fn begin(
         &self,
-        request: ValidatedAuthorizeRequest,
+        progress: AuthorizationProgress,
         kind: InteractionKind,
         now: u64,
     ) -> Result<InteractionRequired, InteractionStoreError> {
@@ -218,7 +228,7 @@ impl<S: InteractionStore + ?Sized> InteractionManager<S> {
         self.store.insert(InteractionContext {
             id: id.clone(),
             kind: kind.clone(),
-            request,
+            progress,
             browser_binding_hash,
             expires_at,
         })?;
@@ -267,6 +277,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::{InteractionKind, InteractionManager, InteractionStoreError};
+    use crate::interaction::AuthorizationProgress;
     use crate::interaction::memory::InMemoryInteractionStore;
 
     fn validated_authorize_request() -> crate::authorize::ValidatedAuthorizeRequest {
@@ -309,7 +320,7 @@ mod tests {
 
         for (kind, prompt, expected) in cases {
             assert_eq!(
-                kind.satisfies_prompt(prompt),
+                kind.satisfies_prompt(&prompt),
                 expected,
                 "unexpected result for {kind:?} and {prompt:?}"
             );
@@ -322,8 +333,12 @@ mod tests {
         let manager = InteractionManager::new(Arc::clone(&store), 60).unwrap();
 
         let required = manager
-            .begin(validated_authorize_request(), InteractionKind::Login, 100)
-            .unwrap();
+            .begin(
+                AuthorizationProgress::new(validated_authorize_request()),
+                InteractionKind::Login,
+                100,
+            )
+            .expect("interaction should be stored");
         let pending = manager
             .resume(required.id.as_str(), &required.browser_binding, 159)
             .unwrap()
@@ -332,10 +347,10 @@ mod tests {
         assert_eq!(required.kind, InteractionKind::Login);
         assert_eq!(pending.kind, InteractionKind::Login);
         assert_eq!(pending.expires_at, 160);
-        assert_eq!(pending.request.client_id, "test-client");
-        assert_eq!(pending.request.scope, "openid profile");
-        assert_eq!(pending.request.state.as_deref(), Some("client-state"));
-        assert_eq!(pending.request.nonce.as_deref(), Some("test-nonce"));
+        assert_eq!(pending.request().client_id(), "test-client");
+        assert_eq!(pending.request().scope(), "openid profile");
+        assert_eq!(pending.request().state().as_deref(), Some("client-state"));
+        assert_eq!(pending.request().nonce().as_deref(), Some("test-nonce"));
     }
 
     #[test]
@@ -343,8 +358,12 @@ mod tests {
         let store = Arc::new(InMemoryInteractionStore::new());
         let manager = InteractionManager::new(store, 60).unwrap();
         let required = manager
-            .begin(validated_authorize_request(), InteractionKind::Login, 100)
-            .unwrap();
+            .begin(
+                AuthorizationProgress::new(validated_authorize_request()),
+                InteractionKind::Login,
+                100,
+            )
+            .expect("interaction should be stored");
 
         assert!(
             manager
@@ -365,11 +384,19 @@ mod tests {
         let store = Arc::new(InMemoryInteractionStore::new());
         let manager = InteractionManager::new(store, 60).unwrap();
         let required = manager
-            .begin(validated_authorize_request(), InteractionKind::Login, 100)
-            .unwrap();
+            .begin(
+                AuthorizationProgress::new(validated_authorize_request()),
+                InteractionKind::Login,
+                100,
+            )
+            .expect("interaction should be stored");
         let other = manager
-            .begin(validated_authorize_request(), InteractionKind::Login, 100)
-            .unwrap();
+            .begin(
+                AuthorizationProgress::new(validated_authorize_request()),
+                InteractionKind::Login,
+                100,
+            )
+            .expect("interaction should be stored");
 
         assert!(
             manager
@@ -390,8 +417,12 @@ mod tests {
         let store = Arc::new(InMemoryInteractionStore::new());
         let manager = InteractionManager::new(store, 60).unwrap();
         let required = manager
-            .begin(validated_authorize_request(), InteractionKind::Login, 100)
-            .unwrap();
+            .begin(
+                AuthorizationProgress::new(validated_authorize_request()),
+                InteractionKind::Login,
+                100,
+            )
+            .expect("interaction should be stored");
 
         assert!(
             manager
@@ -412,8 +443,12 @@ mod tests {
         let store = Arc::new(InMemoryInteractionStore::new());
         let manager = InteractionManager::new(store, 60).unwrap();
         let required = manager
-            .begin(validated_authorize_request(), InteractionKind::Login, 100)
-            .unwrap();
+            .begin(
+                AuthorizationProgress::new(validated_authorize_request()),
+                InteractionKind::Login,
+                100,
+            )
+            .expect("interaction should be stored");
 
         assert!(
             manager
@@ -435,7 +470,7 @@ mod tests {
         let manager = InteractionManager::new(store, 60).unwrap();
 
         let result = manager.begin(
-            validated_authorize_request(),
+            AuthorizationProgress::new(validated_authorize_request()),
             InteractionKind::Login,
             u64::MAX,
         );

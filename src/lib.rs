@@ -14,8 +14,9 @@ mod provider;
 pub use config::ProviderConfig;
 pub use interaction::AuthorizationProgress;
 pub use provider::{
-    AuthorizationCompletionError, AuthorizationRedirect, AuthorizeError, BeginInteractionError,
-    CompleteInteractionError, OidcProvider, TokenEndpointError, UserInfoError,
+    AuthorizationCompletionError, AuthorizationOutcome, AuthorizationRedirect, AuthorizeError,
+    BeginInteractionError, CompleteInteractionError, OidcProvider, TokenEndpointError,
+    UserInfoError,
 };
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;

@@ -69,14 +69,14 @@ mod tests {
     use super::InMemoryInteractionStore;
     use crate::authorize::ValidatedAuthorizeRequest;
     use crate::interaction::{
-        InteractionContext, InteractionId, InteractionKind, InteractionStore,
+        AuthorizationProgress, InteractionContext, InteractionId, InteractionKind, InteractionStore,
     };
 
     fn pending_interaction(expires_at: u64) -> InteractionContext {
         InteractionContext {
             id: InteractionId::generate(),
             kind: InteractionKind::Login,
-            request: ValidatedAuthorizeRequest {
+            progress: AuthorizationProgress::new(ValidatedAuthorizeRequest {
                 response_type: "code".to_string(),
                 client_id: "test-client".to_string(),
                 redirect_uri: "https://client.example/callback".to_string(),
@@ -85,7 +85,7 @@ mod tests {
                 nonce: None,
                 prompts: Vec::new(),
                 code_challenge: "challenge".to_string(),
-            },
+            }),
             browser_binding_hash: [1_u8; 32],
             expires_at,
         }

@@ -12,8 +12,8 @@ use crate::config::ProviderConfig;
 use crate::crypto::SigningKeyProvider;
 use crate::discovery::{self, ProviderMetadata};
 use crate::interaction::{
-    InteractionContext, InteractionKind, InteractionManager, InteractionRequired, InteractionStore,
-    InteractionStoreError,
+    AuthorizationProgress, InteractionContext, InteractionKind, InteractionManager,
+    InteractionRequired, InteractionStore, InteractionStoreError,
 };
 use crate::jwks::Jwks;
 use crate::token::{
@@ -21,6 +21,13 @@ use crate::token::{
     TokenResponse,
 };
 
+#[derive(Debug)]
+pub enum AuthorizationOutcome {
+    Redirect(AuthorizationRedirect),
+    InteractionRequired(AuthorizationProgress),
+}
+
+#[derive(Debug)]
 pub struct AuthorizationRedirect {
     url: String,
 }
@@ -37,6 +44,7 @@ pub enum AuthorizationCompletionError {
     AuthorizationCode(crate::auth_code::AuthCodeError),
     AuthorizationCodeStore(crate::BoxError),
     InvalidRedirectUri(url::ParseError),
+    InteractionRequired,
 }
 
 impl fmt::Display for AuthorizationCompletionError {
@@ -52,6 +60,7 @@ impl fmt::Display for AuthorizationCompletionError {
             Self::InvalidRedirectUri(error) => {
                 write!(f, "invalid redirect URI: {error}")
             }
+            Self::InteractionRequired => f.write_str("authorization requires user interaction"),
         }
     }
 }
@@ -63,6 +72,7 @@ impl std::error::Error for AuthorizationCompletionError {
             Self::AuthorizationCodeStore(error) => Some(error.as_ref()),
             Self::InvalidRedirectUri(error) => Some(error),
             Self::InvalidSubject => None,
+            Self::InteractionRequired => None,
         }
     }
 }
@@ -151,6 +161,7 @@ pub enum BeginInteractionError {
     ConsentRequired,
     AccountSelectionRequired,
     Store(InteractionStoreError),
+    UnexpectedInteraction,
 }
 
 impl BeginInteractionError {
@@ -160,6 +171,7 @@ impl BeginInteractionError {
             Self::ConsentRequired => "consent_required",
             Self::AccountSelectionRequired => "account_selection_required",
             Self::Store(_) => "server_error",
+            Self::UnexpectedInteraction => "invalid_request",
         }
     }
 }
@@ -259,6 +271,12 @@ impl OidcProvider {
             });
         }
 
+        let progress = AuthorizationProgress::new(request);
+
+        if !progress.can_start_with(&kind) {
+            return Err(BeginInteractionError::UnexpectedInteraction);
+        }
+
         let manager = InteractionManager::new(
             Arc::clone(&self.interactions),
             self.config.interaction_lifetime_seconds,
@@ -266,7 +284,28 @@ impl OidcProvider {
         .map_err(BeginInteractionError::Store)?;
 
         manager
-            .begin(request, kind, now)
+            .begin(progress, kind, now)
+            .map_err(BeginInteractionError::Store)
+    }
+
+    pub fn begin_next_interaction(
+        &self,
+        progress: AuthorizationProgress,
+        kind: InteractionKind,
+        now: u64,
+    ) -> Result<InteractionRequired, BeginInteractionError> {
+        if !progress.can_continue_with(&kind) {
+            return Err(BeginInteractionError::UnexpectedInteraction);
+        }
+
+        let manager = InteractionManager::new(
+            Arc::clone(&self.interactions),
+            self.config.interaction_lifetime_seconds,
+        )
+        .map_err(BeginInteractionError::Store)?;
+
+        manager
+            .begin(progress, kind, now)
             .map_err(BeginInteractionError::Store)
     }
 
@@ -295,39 +334,11 @@ impl OidcProvider {
         subject: &str,
         now: u64,
     ) -> Result<AuthorizationRedirect, AuthorizationCompletionError> {
-        if subject.trim().is_empty() {
-            return Err(AuthorizationCompletionError::InvalidSubject);
+        if request.requires_interaction() {
+            return Err(AuthorizationCompletionError::InteractionRequired);
         }
 
-        let authorization_code = crate::auth_code::issue(
-            request,
-            subject,
-            now,
-            self.config.authorization_code_lifetime_seconds,
-        )
-        .map_err(AuthorizationCompletionError::AuthorizationCode)?;
-
-        let mut redirect_url = Url::parse(request.redirect_uri())
-            .map_err(AuthorizationCompletionError::InvalidRedirectUri)?;
-
-        {
-            let mut query = redirect_url.query_pairs_mut();
-
-            query.append_pair("code", &authorization_code.code);
-
-            if let Some(state) = request.state() {
-                query.append_pair("state", state);
-            }
-        }
-
-        self.authorization_codes
-            .save(authorization_code)
-            .await
-            .map_err(AuthorizationCompletionError::AuthorizationCodeStore)?;
-
-        Ok(AuthorizationRedirect {
-            url: redirect_url.into(),
-        })
+        self.issue_authorization(request, subject, now).await
     }
 
     /// Completes an interaction and issues an authorization code.
@@ -336,9 +347,24 @@ impl OidcProvider {
         context: InteractionContext,
         subject: &str,
         now: u64,
-    ) -> Result<AuthorizationRedirect, CompleteInteractionError> {
-        self.complete_authorization(context.request(), subject, now)
-            .await
+    ) -> Result<AuthorizationOutcome, AuthorizationCompletionError> {
+        if subject.trim().is_empty() {
+            return Err(AuthorizationCompletionError::InvalidSubject);
+        }
+
+        let (kind, mut progress) = context.into_parts();
+
+        progress.complete_interaction(&kind);
+
+        if !progress.is_complete() {
+            return Ok(AuthorizationOutcome::InteractionRequired(progress));
+        }
+
+        let redirect = self
+            .issue_authorization(progress.request(), subject, now)
+            .await?;
+
+        Ok(AuthorizationOutcome::Redirect(redirect))
     }
 
     pub async fn exchange_token(
@@ -440,6 +466,47 @@ impl OidcProvider {
 
         Ok(response)
     }
+
+    async fn issue_authorization(
+        &self,
+        request: &ValidatedAuthorizeRequest,
+        subject: &str,
+        now: u64,
+    ) -> Result<AuthorizationRedirect, AuthorizationCompletionError> {
+        if subject.trim().is_empty() {
+            return Err(AuthorizationCompletionError::InvalidSubject);
+        }
+
+        let authorization_code = crate::auth_code::issue(
+            request,
+            subject,
+            now,
+            self.config.authorization_code_lifetime_seconds,
+        )
+        .map_err(AuthorizationCompletionError::AuthorizationCode)?;
+
+        let mut redirect_url = Url::parse(request.redirect_uri())
+            .map_err(AuthorizationCompletionError::InvalidRedirectUri)?;
+
+        {
+            let mut query = redirect_url.query_pairs_mut();
+
+            query.append_pair("code", &authorization_code.code);
+
+            if let Some(state) = request.state() {
+                query.append_pair("state", state);
+            }
+        }
+
+        self.authorization_codes
+            .save(authorization_code)
+            .await
+            .map_err(AuthorizationCompletionError::AuthorizationCodeStore)?;
+
+        Ok(AuthorizationRedirect {
+            url: redirect_url.into(),
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -479,6 +546,7 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::sync::Arc;
 
+    use super::AuthorizationOutcome;
     use super::OidcProvider;
     use crate::auth_code::memory::InMemoryAuthorizationCodeStore;
     use crate::authorize::AuthorizeRequest;
@@ -486,6 +554,7 @@ mod tests {
     use crate::client::{Client, InMemoryClientRepository, TokenEndpointAuthMethod};
     use crate::config::ProviderConfig;
     use crate::crypto::KeyManager;
+    use crate::interaction::AuthorizationProgress;
     use crate::interaction::{InteractionKind, memory::InMemoryInteractionStore};
 
     struct TestClaimsProvider;
@@ -668,6 +737,128 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn completes_multi_step_authorization_flow() {
+        use crate::provider::AuthorizationOutcome;
+
+        let (provider, _) = provider_with_code_store();
+
+        let mut request = authorize_request("client-a");
+        request.prompt = Some("login consent".to_string());
+
+        let validated = provider.validate_authorize_request(&request).await.unwrap();
+
+        // Start with login.
+        let first = provider
+            .begin_interaction(validated, InteractionKind::Login, 100)
+            .unwrap();
+
+        let first_context = provider
+            .resume_interaction(first.id.as_str(), &first.browser_binding, 101)
+            .unwrap()
+            .unwrap();
+
+        // Login is completed, but consent is still required.
+        let outcome = provider
+            .complete_interaction(first_context, "user-123", 102)
+            .await
+            .unwrap();
+
+        let AuthorizationOutcome::InteractionRequired(progress) = outcome else {
+            panic!("expected another interaction");
+        };
+
+        assert_eq!(
+            progress.unmet_prompts(),
+            vec![crate::authorize::Prompt::Consent]
+        );
+
+        // Continue with consent.
+        let second = provider
+            .begin_next_interaction(progress, InteractionKind::Consent, 103)
+            .unwrap();
+
+        let second_context = provider
+            .resume_interaction(second.id.as_str(), &second.browser_binding, 104)
+            .unwrap()
+            .unwrap();
+
+        // All prompts are now satisfied.
+        let outcome = provider
+            .complete_interaction(second_context, "user-123", 105)
+            .await
+            .unwrap();
+
+        let AuthorizationOutcome::Redirect(redirect) = outcome else {
+            panic!("expected authorization redirect");
+        };
+
+        assert!(
+            redirect
+                .url()
+                .starts_with("https://client.example/callback?")
+        );
+
+        assert!(redirect.url().contains("code="));
+        assert!(redirect.url().contains("state=state-value"));
+    }
+
+    #[tokio::test]
+    async fn rejects_unexpected_initial_interaction() {
+        let provider = provider();
+
+        let mut request = authorize_request("client-a");
+        request.prompt = Some("login".to_string());
+
+        let validated = provider.validate_authorize_request(&request).await.unwrap();
+
+        let result = provider.begin_interaction(validated, InteractionKind::Consent, 100);
+
+        assert!(matches!(
+            result,
+            Err(crate::provider::BeginInteractionError::UnexpectedInteraction)
+        ));
+    }
+
+    #[tokio::test]
+    async fn cannot_complete_authorization_when_interaction_is_required() {
+        let provider = provider();
+
+        let mut request = authorize_request("client-a");
+        request.prompt = Some("login".to_string());
+
+        let validated = provider.validate_authorize_request(&request).await.unwrap();
+
+        let result = provider
+            .complete_authorization(&validated, "user-123", 100)
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(crate::provider::AuthorizationCompletionError::InteractionRequired)
+        ));
+    }
+
+    #[test]
+    fn rejects_interaction_after_all_prompts_are_completed() {
+        let mut request = authorize_request("client-a");
+        request.prompt = Some("login consent".to_owned());
+
+        let request =
+            crate::authorize::validate(&request).expect("authorization request should be valid");
+
+        let mut progress = AuthorizationProgress::new(request);
+
+        assert!(progress.complete_interaction(&InteractionKind::Login));
+        assert!(!progress.is_complete());
+
+        assert!(progress.can_continue_with(&InteractionKind::Consent));
+        assert!(progress.complete_interaction(&InteractionKind::Consent));
+
+        assert!(progress.is_complete());
+        assert!(!progress.can_continue_with(&InteractionKind::Consent));
+    }
+
+    #[tokio::test]
     async fn validates_authorization_request_for_registered_client() {
         let provider = provider();
 
@@ -786,13 +977,13 @@ mod tests {
 
         let wrong_binding = provider
             .resume_interaction(required.id.as_str(), "invalid-binding", 101)
-            .expect("interaction storage should work");
+            .expect("interaction store should work");
 
         assert!(wrong_binding.is_none());
 
         let correct_binding = provider
             .resume_interaction(required.id.as_str(), &required.browser_binding, 102)
-            .expect("interaction storage should work");
+            .expect("interaction store should work");
 
         assert!(correct_binding.is_some());
     }
@@ -803,7 +994,7 @@ mod tests {
         use sha2::{Digest, Sha256};
         use url::Url;
 
-        let (provider, code_store) = provider_with_code_store();
+        let (provider, _code_store) = provider_with_code_store();
 
         let verifier = "v".repeat(43);
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
@@ -822,13 +1013,17 @@ mod tests {
 
         let context = provider
             .resume_interaction(required.id.as_str(), &required.browser_binding, 101)
-            .expect("interaction storage should work")
+            .expect("interaction store should work")
             .expect("interaction should exist");
 
-        let redirect = provider
+        let outcome = provider
             .complete_interaction(context, "user-1", 102)
             .await
             .expect("interaction should complete");
+
+        let AuthorizationOutcome::Redirect(redirect) = outcome else {
+            panic!("authorization should return a redirect");
+        };
 
         let redirect_url = Url::parse(redirect.url()).expect("redirect URL should be valid");
 
