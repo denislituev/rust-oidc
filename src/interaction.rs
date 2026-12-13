@@ -146,7 +146,7 @@ impl InteractionContext {
     }
 
     pub fn request(&self) -> &ValidatedAuthorizeRequest {
-        &self.progress.request()
+        self.progress.request()
     }
 
     pub fn expires_at(&self) -> u64 {

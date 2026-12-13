@@ -100,7 +100,7 @@ fn verify_code_verifier(code_verifier: &str, code_challenge: &str) -> bool {
     challenge.as_bytes().ct_eq(code_challenge.as_bytes()).into()
 }
 
-#[cfg(all(test, feature = "server"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
