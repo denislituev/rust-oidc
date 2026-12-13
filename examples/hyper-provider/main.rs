@@ -6,7 +6,10 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
 pub use rust_oidc::{
-    auth_code, authorize, claims, client, config, crypto, discovery, interaction, jwks, token,
+    AuthorizationCompletionError, AuthorizationOutcome, AuthorizationRedirect, AuthorizeError,
+    BeginInteractionError, BoxError, OidcProvider, ProviderConfig, TokenEndpointError,
+    UserInfoError, auth_code, authorize, claims, client, config, crypto, discovery, interaction,
+    jwks, token,
 };
 
 mod handlers;
@@ -16,7 +19,6 @@ mod user;
 use crypto::KeyManager;
 
 use crate::client::{Client, InMemoryClientRepository, TokenEndpointAuthMethod};
-use crate::config::ProviderConfig;
 
 #[tokio::main]
 async fn main() {
