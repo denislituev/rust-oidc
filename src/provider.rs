@@ -45,6 +45,7 @@ pub enum AuthorizationCompletionError {
     AuthorizationCodeStore(crate::BoxError),
     InvalidRedirectUri(url::ParseError),
     InteractionRequired,
+    UnexpectedInteraction,
 }
 
 impl fmt::Display for AuthorizationCompletionError {
@@ -61,6 +62,9 @@ impl fmt::Display for AuthorizationCompletionError {
                 write!(f, "invalid redirect URI: {error}")
             }
             Self::InteractionRequired => f.write_str("authorization requires user interaction"),
+            Self::UnexpectedInteraction => {
+                f.write_str("interaction does not satisfy the authorization request")
+            }
         }
     }
 }
@@ -73,6 +77,7 @@ impl std::error::Error for AuthorizationCompletionError {
             Self::InvalidRedirectUri(error) => Some(error),
             Self::InvalidSubject => None,
             Self::InteractionRequired => None,
+            Self::UnexpectedInteraction => None,
         }
     }
 }
@@ -356,7 +361,11 @@ impl OidcProvider {
 
         let (kind, mut progress) = context.into_parts();
 
-        progress.complete_interaction(&kind);
+        let completed = progress.complete_interaction(&kind);
+
+        if !completed && !progress.is_complete() {
+            return Err(AuthorizationCompletionError::UnexpectedInteraction);
+        }
 
         if !progress.is_complete() {
             return Ok(AuthorizationOutcome::InteractionRequired(progress));
@@ -661,6 +670,34 @@ mod tests {
         let result = provider.userinfo("invalid-token").await;
 
         assert!(matches!(result, Err(super::UserInfoError::InvalidToken)));
+    }
+
+    #[tokio::test]
+    async fn completes_policy_initiated_interaction_without_explicit_prompt() {
+        let (provider, _) = provider_with_code_store();
+
+        let validated = provider
+            .validate_authorize_request(&authorize_request("client-a"))
+            .await
+            .expect("authorization request should validate");
+
+        let required = provider
+            .begin_interaction(validated, InteractionKind::Login, 100)
+            .await
+            .expect("policy-initiated interaction should start");
+
+        let context = provider
+            .resume_interaction(required.id.as_str(), &required.browser_binding, 101)
+            .await
+            .expect("interaction store should work")
+            .expect("interaction should exist");
+
+        let outcome = provider
+            .complete_interaction(context, "user-123", 102)
+            .await
+            .expect("policy-initiated interaction should complete");
+
+        assert!(matches!(outcome, AuthorizationOutcome::Redirect(_)));
     }
 
     #[tokio::test]

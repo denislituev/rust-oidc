@@ -146,7 +146,9 @@ fn parse_prompts(value: Option<&str>) -> Result<Vec<Prompt>, AuthorizationError>
             _ => return Err(AuthorizationError::InvalidRequest),
         };
 
-        prompts.push(prompt);
+        if !prompts.contains(&prompt) {
+            prompts.push(prompt);
+        }
     }
 
     if prompts.contains(&Prompt::None) && prompts.len() > 1 {
@@ -259,7 +261,7 @@ pub fn granted_scopes(scopes: &str) -> Vec<&str> {
 mod tests {
     use super::{
         AuthorizationError, AuthorizeRequest, Prompt, ValidatedAuthorizeRequest, allowed_scopes,
-        granted_scopes, validate, validate_for_client,
+        granted_scopes, parse_prompts, validate, validate_for_client,
     };
 
     fn validated_authorize_request() -> ValidatedAuthorizeRequest {
@@ -273,6 +275,35 @@ mod tests {
             prompts: Vec::new(),
             code_challenge: "A".repeat(43),
         }
+    }
+
+    #[test]
+    fn parse_prompts_removes_duplicates() {
+        assert_eq!(
+            parse_prompts(Some("login login")).unwrap(),
+            vec![Prompt::Login],
+        );
+
+        assert_eq!(
+            parse_prompts(Some("consent login consent")).unwrap(),
+            vec![Prompt::Consent, Prompt::Login],
+        );
+    }
+
+    #[test]
+    fn parse_prompts_preserves_order() {
+        assert_eq!(
+            parse_prompts(Some("consent login select_account")).unwrap(),
+            vec![Prompt::Consent, Prompt::Login, Prompt::SelectAccount,],
+        );
+    }
+
+    #[test]
+    fn parse_prompts_allows_repeated_none() {
+        assert_eq!(
+            parse_prompts(Some("none none")).unwrap(),
+            vec![Prompt::None],
+        );
     }
 
     fn registered_client(grant_types: Vec<&str>, scopes: Vec<&str>) -> crate::client::Client {

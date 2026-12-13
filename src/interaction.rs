@@ -44,6 +44,11 @@ impl AuthorizationProgress {
         &self.request
     }
 
+    ///
+    /// Returns `true` if a prompt was completed, or `false` if no unmet
+    /// prompt matches the interaction kind. A `false` result is not
+    /// necessarily an error: the interaction may have been initiated
+    /// by the host application's authentication policy.
     pub(crate) fn complete_interaction(&mut self, kind: &InteractionKind) -> bool {
         let Some(prompt) = self
             .unmet_prompts()
@@ -455,6 +460,21 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn completing_unmatched_interaction_does_not_change_progress() {
+        use crate::authorize::Prompt;
+
+        let mut request = validated_authorize_request();
+        request.prompts = vec![Prompt::Login];
+
+        let mut progress = AuthorizationProgress::new(request);
+
+        assert!(!progress.complete_interaction(&InteractionKind::Consent));
+
+        assert_eq!(progress.unmet_prompts(), vec![Prompt::Login]);
+        assert!(!progress.is_complete());
     }
 
     #[tokio::test]
