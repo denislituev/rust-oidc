@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use subtle::ConstantTimeEq;
@@ -16,8 +17,9 @@ impl InMemoryInteractionStore {
     }
 }
 
+#[async_trait]
 impl InteractionStore for InMemoryInteractionStore {
-    fn insert(&self, interaction: InteractionContext) -> Result<(), InteractionStoreError> {
+    async fn insert(&self, interaction: InteractionContext) -> Result<(), InteractionStoreError> {
         let mut interactions = self
             .interactions
             .lock()
@@ -31,7 +33,7 @@ impl InteractionStore for InMemoryInteractionStore {
         Ok(())
     }
 
-    fn consume(
+    async fn consume(
         &self,
         id: &InteractionId,
         browser_binding_hash: &[u8; 32],
@@ -91,45 +93,75 @@ mod tests {
         }
     }
 
-    #[test]
-    fn consumes_a_non_expired_interaction_only_once() {
+    #[tokio::test]
+    async fn consumes_a_non_expired_interaction_only_once() {
         let store = InMemoryInteractionStore::new();
         let interaction = pending_interaction(200);
         let id = interaction.id.clone();
 
-        store.insert(interaction).unwrap();
+        store.insert(interaction).await.unwrap();
 
-        let consumed = store.consume(&id, &[1_u8; 32], 199).unwrap();
+        let consumed = store.consume(&id, &[1_u8; 32], 199).await.unwrap();
         assert!(consumed.is_some());
-        assert!(store.consume(&id, &[1_u8; 32], 199).unwrap().is_none());
+        assert!(
+            store
+                .consume(&id, &[1_u8; 32], 199)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
-    #[test]
-    fn expired_interaction_is_removed_and_not_returned() {
+    #[tokio::test]
+    async fn expired_interaction_is_removed_and_not_returned() {
         let store = InMemoryInteractionStore::new();
         let interaction = pending_interaction(200);
         let id = interaction.id.clone();
 
-        store.insert(interaction).unwrap();
+        store.insert(interaction).await.unwrap();
 
-        assert!(store.consume(&id, &[1_u8; 32], 200).unwrap().is_none());
-        assert!(store.consume(&id, &[1_u8; 32], 199).unwrap().is_none());
+        assert!(
+            store
+                .consume(&id, &[1_u8; 32], 200)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .consume(&id, &[1_u8; 32], 199)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
-    #[test]
-    fn wrong_binding_hash_does_not_consume_interaction() {
+    #[tokio::test]
+    async fn wrong_binding_hash_does_not_consume_interaction() {
         let store = InMemoryInteractionStore::new();
         let interaction = pending_interaction(200);
         let id = interaction.id.clone();
 
-        store.insert(interaction).unwrap();
+        store.insert(interaction).await.unwrap();
 
-        assert!(store.consume(&id, &[2_u8; 32], 199).unwrap().is_none());
-        assert!(store.consume(&id, &[1_u8; 32], 199).unwrap().is_some());
+        assert!(
+            store
+                .consume(&id, &[2_u8; 32], 199)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .consume(&id, &[1_u8; 32], 199)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 
-    #[test]
-    fn rejects_duplicate_interaction_ids() {
+    #[tokio::test]
+    async fn rejects_duplicate_interaction_ids() {
         let store = InMemoryInteractionStore::new();
         let interaction = pending_interaction(200);
         let duplicate = InteractionContext {
@@ -137,7 +169,7 @@ mod tests {
             ..pending_interaction(200)
         };
 
-        store.insert(interaction).unwrap();
-        assert!(store.insert(duplicate).is_err());
+        store.insert(interaction).await.unwrap();
+        assert!(store.insert(duplicate).await.is_err());
     }
 }

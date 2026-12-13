@@ -255,7 +255,7 @@ impl OidcProvider {
     }
 
     /// Starts an interaction for a validated authorization request.
-    pub fn begin_interaction(
+    pub async fn begin_interaction(
         &self,
         request: ValidatedAuthorizeRequest,
         kind: InteractionKind,
@@ -285,10 +285,11 @@ impl OidcProvider {
 
         manager
             .begin(progress, kind, now)
+            .await
             .map_err(BeginInteractionError::Store)
     }
 
-    pub fn begin_next_interaction(
+    pub async fn begin_next_interaction(
         &self,
         progress: AuthorizationProgress,
         kind: InteractionKind,
@@ -306,11 +307,12 @@ impl OidcProvider {
 
         manager
             .begin(progress, kind, now)
+            .await
             .map_err(BeginInteractionError::Store)
     }
 
     /// Resumes and consumes a pending interaction.
-    pub fn resume_interaction(
+    pub async fn resume_interaction(
         &self,
         id: &str,
         browser_binding: &str,
@@ -321,7 +323,7 @@ impl OidcProvider {
             self.config.interaction_lifetime_seconds,
         )?;
 
-        manager.resume(id, browser_binding, now)
+        manager.resume(id, browser_binding, now).await
     }
 
     /// Completes an authorization request and issues an authorization code.
@@ -750,10 +752,12 @@ mod tests {
         // Start with login.
         let first = provider
             .begin_interaction(validated, InteractionKind::Login, 100)
+            .await
             .unwrap();
 
         let first_context = provider
             .resume_interaction(first.id.as_str(), &first.browser_binding, 101)
+            .await
             .unwrap()
             .unwrap();
 
@@ -775,10 +779,12 @@ mod tests {
         // Continue with consent.
         let second = provider
             .begin_next_interaction(progress, InteractionKind::Consent, 103)
+            .await
             .unwrap();
 
         let second_context = provider
             .resume_interaction(second.id.as_str(), &second.browser_binding, 104)
+            .await
             .unwrap()
             .unwrap();
 
@@ -811,7 +817,9 @@ mod tests {
 
         let validated = provider.validate_authorize_request(&request).await.unwrap();
 
-        let result = provider.begin_interaction(validated, InteractionKind::Consent, 100);
+        let result = provider
+            .begin_interaction(validated, InteractionKind::Consent, 100)
+            .await;
 
         assert!(matches!(
             result,
@@ -894,10 +902,12 @@ mod tests {
 
         let required = provider
             .begin_interaction(validated, InteractionKind::Login, 100)
+            .await
             .expect("interaction should start");
 
         let context = provider
             .resume_interaction(required.id.as_str(), &required.browser_binding, 101)
+            .await
             .expect("interaction storage should work")
             .expect("interaction should be found");
 
@@ -919,16 +929,19 @@ mod tests {
 
         let required = provider
             .begin_interaction(validated, InteractionKind::Login, 100)
+            .await
             .expect("interaction should start");
 
         let first = provider
             .resume_interaction(required.id.as_str(), &required.browser_binding, 101)
+            .await
             .expect("interaction storage should work");
 
         assert!(first.is_some());
 
         let second = provider
             .resume_interaction(required.id.as_str(), &required.browser_binding, 102)
+            .await
             .expect("interaction storage should work");
 
         assert!(second.is_none());
@@ -956,6 +969,7 @@ mod tests {
 
             let error = provider
                 .begin_interaction(validated, kind, 100)
+                .await
                 .expect_err("prompt=none must not start an interaction");
 
             assert_eq!(error.oauth_code(), expected_error);
@@ -973,16 +987,19 @@ mod tests {
 
         let required = provider
             .begin_interaction(validated, InteractionKind::Login, 100)
+            .await
             .expect("interaction should start");
 
         let wrong_binding = provider
             .resume_interaction(required.id.as_str(), "invalid-binding", 101)
+            .await
             .expect("interaction store should work");
 
         assert!(wrong_binding.is_none());
 
         let correct_binding = provider
             .resume_interaction(required.id.as_str(), &required.browser_binding, 102)
+            .await
             .expect("interaction store should work");
 
         assert!(correct_binding.is_some());
@@ -1009,10 +1026,12 @@ mod tests {
 
         let required = provider
             .begin_interaction(validated, InteractionKind::Login, 100)
+            .await
             .expect("interaction should start");
 
         let context = provider
             .resume_interaction(required.id.as_str(), &required.browser_binding, 101)
+            .await
             .expect("interaction store should work")
             .expect("interaction should exist");
 

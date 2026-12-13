@@ -2,14 +2,16 @@ pub use crate::authorize::{AuthorizeRequest, ValidatedAuthorizeRequest};
 
 use crate::authorize::Prompt;
 
+use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::{RngCore, rngs::OsRng};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::sync::Arc;
 
 /// The action required from the user before authorization can continue.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InteractionKind {
     /// The user is not authenticated.
     Login,
@@ -24,7 +26,7 @@ pub enum InteractionKind {
     SelectAccount,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct AuthorizationProgress {
     request: ValidatedAuthorizeRequest,
     completed_prompts: Vec<Prompt>,
@@ -96,7 +98,8 @@ impl InteractionKind {
 }
 
 /// Identifies an authorization request waiting for user interaction.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct InteractionId(String);
 
 impl InteractionId {
@@ -119,7 +122,7 @@ pub struct InteractionRequired {
 }
 
 /// Authorization state that must be retained while the user interacts.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct InteractionContext {
     id: InteractionId,
     kind: InteractionKind,
@@ -176,10 +179,12 @@ impl std::error::Error for InteractionStoreError {}
 ///
 /// `consume` must atomically remove and return a non-expired interaction.
 /// It must return `None` if the ID is unknown, expired, or was already consumed.
-pub trait InteractionStore: Send + Sync {
-    fn insert(&self, interaction: InteractionContext) -> Result<(), InteractionStoreError>;
 
-    fn consume(
+#[async_trait]
+pub trait InteractionStore: Send + Sync {
+    async fn insert(&self, interaction: InteractionContext) -> Result<(), InteractionStoreError>;
+
+    async fn consume(
         &self,
         id: &InteractionId,
         browser_binding_hash: &[u8; 32],
@@ -207,7 +212,7 @@ impl<S: InteractionStore + ?Sized> InteractionManager<S> {
         });
     }
 
-    pub fn begin(
+    pub async fn begin(
         &self,
         progress: AuthorizationProgress,
         kind: InteractionKind,
@@ -225,13 +230,15 @@ impl<S: InteractionStore + ?Sized> InteractionManager<S> {
         let browser_binding = URL_SAFE_NO_PAD.encode(binding_bytes);
         let browser_binding_hash: [u8; 32] = Sha256::digest(binding_bytes).into();
 
-        self.store.insert(InteractionContext {
-            id: id.clone(),
-            kind: kind.clone(),
-            progress,
-            browser_binding_hash,
-            expires_at,
-        })?;
+        self.store
+            .insert(InteractionContext {
+                id: id.clone(),
+                kind: kind.clone(),
+                progress,
+                browser_binding_hash,
+                expires_at,
+            })
+            .await?;
 
         Ok(InteractionRequired {
             id,
@@ -241,7 +248,7 @@ impl<S: InteractionStore + ?Sized> InteractionManager<S> {
     }
 
     /// Consumes a pending interaction so it cannot be resumed twice.
-    pub fn resume(
+    pub async fn resume(
         &self,
         id: &str,
         browser_binding: &str,
@@ -266,7 +273,7 @@ impl<S: InteractionStore + ?Sized> InteractionManager<S> {
 
         let binding_hash: [u8; 32] = Sha256::digest(binding_bytes).into();
 
-        self.store.consume(&id, &binding_hash, now)
+        self.store.consume(&id, &binding_hash, now).await
     }
 }
 
@@ -327,8 +334,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn begin_stores_the_request_and_sets_expiration() {
+    #[tokio::test]
+    async fn begin_stores_the_request_and_sets_expiration() {
         let store = Arc::new(InMemoryInteractionStore::new());
         let manager = InteractionManager::new(Arc::clone(&store), 60).unwrap();
 
@@ -338,9 +345,11 @@ mod tests {
                 InteractionKind::Login,
                 100,
             )
+            .await
             .expect("interaction should be stored");
         let pending = manager
             .resume(required.id.as_str(), &required.browser_binding, 159)
+            .await
             .unwrap()
             .unwrap();
 
@@ -353,8 +362,8 @@ mod tests {
         assert_eq!(pending.request().nonce().as_deref(), Some("test-nonce"));
     }
 
-    #[test]
-    fn resume_consumes_the_interaction_once() {
+    #[tokio::test]
+    async fn resume_consumes_the_interaction_once() {
         let store = Arc::new(InMemoryInteractionStore::new());
         let manager = InteractionManager::new(store, 60).unwrap();
         let required = manager
@@ -363,24 +372,27 @@ mod tests {
                 InteractionKind::Login,
                 100,
             )
+            .await
             .expect("interaction should be stored");
 
         assert!(
             manager
                 .resume(required.id.as_str(), &required.browser_binding, 101)
+                .await
                 .unwrap()
                 .is_some()
         );
         assert!(
             manager
                 .resume(required.id.as_str(), &required.browser_binding, 101)
+                .await
                 .unwrap()
                 .is_none()
         );
     }
 
-    #[test]
-    fn wrong_binding_does_not_consume_the_interaction() {
+    #[tokio::test]
+    async fn wrong_binding_does_not_consume_the_interaction() {
         let store = Arc::new(InMemoryInteractionStore::new());
         let manager = InteractionManager::new(store, 60).unwrap();
         let required = manager
@@ -389,6 +401,7 @@ mod tests {
                 InteractionKind::Login,
                 100,
             )
+            .await
             .expect("interaction should be stored");
         let other = manager
             .begin(
@@ -396,24 +409,27 @@ mod tests {
                 InteractionKind::Login,
                 100,
             )
+            .await
             .expect("interaction should be stored");
 
         assert!(
             manager
                 .resume(required.id.as_str(), &other.browser_binding, 101)
+                .await
                 .unwrap()
                 .is_none()
         );
         assert!(
             manager
                 .resume(required.id.as_str(), &required.browser_binding, 101)
+                .await
                 .unwrap()
                 .is_some()
         );
     }
 
-    #[test]
-    fn malformed_binding_does_not_consume_the_interaction() {
+    #[tokio::test]
+    async fn malformed_binding_does_not_consume_the_interaction() {
         let store = Arc::new(InMemoryInteractionStore::new());
         let manager = InteractionManager::new(store, 60).unwrap();
         let required = manager
@@ -422,24 +438,27 @@ mod tests {
                 InteractionKind::Login,
                 100,
             )
+            .await
             .expect("interaction should be stored");
 
         assert!(
             manager
                 .resume(required.id.as_str(), "not-base64url!", 101)
+                .await
                 .unwrap()
                 .is_none()
         );
         assert!(
             manager
                 .resume(required.id.as_str(), &required.browser_binding, 101)
+                .await
                 .unwrap()
                 .is_some()
         );
     }
 
-    #[test]
-    fn wrong_length_binding_does_not_consume_the_interaction() {
+    #[tokio::test]
+    async fn wrong_length_binding_does_not_consume_the_interaction() {
         let store = Arc::new(InMemoryInteractionStore::new());
         let manager = InteractionManager::new(store, 60).unwrap();
         let required = manager
@@ -448,32 +467,37 @@ mod tests {
                 InteractionKind::Login,
                 100,
             )
+            .await
             .expect("interaction should be stored");
 
         assert!(
             manager
                 .resume(required.id.as_str(), "AA", 101)
+                .await
                 .unwrap()
                 .is_none()
         );
         assert!(
             manager
                 .resume(required.id.as_str(), &required.browser_binding, 101)
+                .await
                 .unwrap()
                 .is_some()
         );
     }
 
-    #[test]
-    fn begin_rejects_expiration_overflow() {
+    #[tokio::test]
+    async fn begin_rejects_expiration_overflow() {
         let store = Arc::new(InMemoryInteractionStore::new());
         let manager = InteractionManager::new(store, 60).unwrap();
 
-        let result = manager.begin(
-            AuthorizationProgress::new(validated_authorize_request()),
-            InteractionKind::Login,
-            u64::MAX,
-        );
+        let result = manager
+            .begin(
+                AuthorizationProgress::new(validated_authorize_request()),
+                InteractionKind::Login,
+                u64::MAX,
+            )
+            .await;
 
         assert!(matches!(result, Err(InteractionStoreError { .. })));
     }
