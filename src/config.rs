@@ -5,6 +5,7 @@ const DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS: u64 = 3600;
 const DEFAULT_ID_TOKEN_LIFETIME_SECONDS: u64 = 3600;
 const DEFAULT_INTERACTION_LIFETIME_SECONDS: u64 = 600;
 
+#[derive(Clone)]
 pub struct ProviderConfig {
     pub issuer: String,
     pub authorization_endpoint: String,

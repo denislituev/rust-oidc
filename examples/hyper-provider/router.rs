@@ -5,6 +5,7 @@ use http_body_util::Full;
 use hyper::{Request, Response, body::Bytes};
 use tokio::sync::Mutex;
 
+use crate::OidcProvider;
 use crate::auth_code::AuthorizationCodeStore;
 use crate::client::ClientRepository;
 use crate::config::ProviderConfig;
@@ -14,6 +15,7 @@ use crate::user::UserStore;
 
 pub async fn handle_request<R, S>(
     request: Request<impl hyper::body::Body>,
+    provider: Arc<OidcProvider>,
     key_manager: Arc<KeyManager>,
     client_repository: Arc<R>,
     auth_code_store: Arc<S>,
@@ -30,10 +32,10 @@ where
 
     match (&method, path.as_str()) {
         (&hyper::Method::GET, "/.well-known/openid-configuration") => {
-            crate::handlers::discovery::handle(&config)
+            crate::handlers::discovery::handle(&provider)
         }
         (&hyper::Method::GET, "/.well-known/jwks.json") => {
-            crate::handlers::jwks::handle(&*key_manager).await
+            crate::handlers::jwks::handle(&provider).await
         }
         (&hyper::Method::GET, "/login") => crate::handlers::login::form(request).await,
         (&hyper::Method::POST, "/login") => {
@@ -45,23 +47,10 @@ where
             .await
         }
         (&hyper::Method::POST, "/token") => {
-            crate::handlers::token::handle(
-                request,
-                Arc::clone(&key_manager),
-                Arc::clone(&auth_code_store),
-                Arc::clone(&client_repository),
-                Arc::clone(&config),
-            )
-            .await
+            crate::handlers::token::handle(request, &provider).await
         }
         (&hyper::Method::GET, "/userinfo") | (&hyper::Method::POST, "/userinfo") => {
-            crate::handlers::userinfo::handle(
-                request,
-                Arc::clone(&key_manager),
-                Arc::clone(&user_store),
-                Arc::clone(&config),
-            )
-            .await
+            crate::handlers::userinfo::handle(request, &provider).await
         }
         (&hyper::Method::GET, "/authorize") => {
             crate::handlers::authorize::handle(
@@ -94,9 +83,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::handle_request;
+    use crate::OidcProvider;
     use crate::client::{Client, InMemoryClientRepository, TokenEndpointAuthMethod};
     use crate::crypto::{KeyManager, SigningKeyProvider};
     use crate::handlers::authorize::redirect_with_params;
+    use crate::interaction::memory::InMemoryInteractionStore;
     use crate::session::SessionStore;
     use crate::user::UserStore;
     use crate::{
@@ -111,6 +102,7 @@ mod tests {
     use tokio::sync::Mutex;
 
     struct TestApp {
+        provider: Arc<OidcProvider>,
         key_manager: Arc<KeyManager>,
         client_repository: Arc<InMemoryClientRepository>,
         auth_code_store: Arc<InMemoryAuthorizationCodeStore>,
@@ -133,35 +125,54 @@ mod tests {
             token_endpoint_auth_method: TokenEndpointAuthMethod,
             client_secret: Option<String>,
         ) -> Self {
+            let key_manager = Arc::new(KeyManager::new().expect("key manager should be created"));
+
+            let client_repository = Arc::new(
+                InMemoryClientRepository::new(vec![Client {
+                    client_id: "test-client".to_string(),
+                    redirect_uris: vec!["http://localhost:3000/callback".to_string()],
+                    grant_types,
+                    scopes: vec!["openid".to_string(), "profile".to_string()],
+                    token_endpoint_auth_method,
+                    client_secret,
+                }])
+                .expect("test client configuration should be valid"),
+            );
+
+            let auth_code_store = Arc::new(InMemoryAuthorizationCodeStore::new());
+            let user_store = Arc::new(UserStore::new());
+
+            let config = Arc::new(ProviderConfig {
+                authorization_code_lifetime_seconds: 600,
+                access_token_lifetime_seconds: 1200,
+                id_token_lifetime_seconds: 1800,
+                ..ProviderConfig::new("http://127.0.0.1:8080").expect("test issuer should be valid")
+            });
+
+            let provider = Arc::new(OidcProvider::new(
+                (*config).clone(),
+                client_repository.clone(),
+                auth_code_store.clone(),
+                key_manager.clone(),
+                user_store.clone(),
+                Arc::new(InMemoryInteractionStore::new()),
+            ));
+
             Self {
-                key_manager: Arc::new(KeyManager::new().expect("key manager should be created")),
-                client_repository: Arc::new(
-                    InMemoryClientRepository::new(vec![Client {
-                        client_id: "test-client".to_string(),
-                        redirect_uris: vec!["http://localhost:3000/callback".to_string()],
-                        grant_types,
-                        scopes: vec!["openid".to_string(), "profile".to_string()],
-                        token_endpoint_auth_method,
-                        client_secret,
-                    }])
-                    .expect("test client configuration should be valid"),
-                ),
-                auth_code_store: Arc::new(InMemoryAuthorizationCodeStore::new()),
-                user_store: Arc::new(UserStore::new()),
+                provider,
+                key_manager,
+                client_repository,
+                auth_code_store,
+                user_store,
                 session_store: Arc::new(Mutex::new(SessionStore::new())),
-                config: Arc::new(ProviderConfig {
-                    authorization_code_lifetime_seconds: 600,
-                    access_token_lifetime_seconds: 1200,
-                    id_token_lifetime_seconds: 1800,
-                    ..ProviderConfig::new("http://127.0.0.1:8080")
-                        .expect("test issuer should be valid")
-                }),
+                config,
             }
         }
 
         async fn request(&self, request: Request<Full<Bytes>>) -> hyper::Response<Full<Bytes>> {
             handle_request(
                 request,
+                Arc::clone(&self.provider),
                 Arc::clone(&self.key_manager),
                 Arc::clone(&self.client_repository),
                 Arc::clone(&self.auth_code_store),

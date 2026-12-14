@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
+use interaction::memory::InMemoryInteractionStore;
 pub use rust_oidc::{
     AuthorizationCompletionError, AuthorizationOutcome, AuthorizationRedirect, AuthorizeError,
     BeginInteractionError, BoxError, OidcProvider, ProviderConfig, TokenEndpointError,
@@ -12,13 +13,13 @@ pub use rust_oidc::{
     jwks, token,
 };
 
+use crate::client::{Client, InMemoryClientRepository, TokenEndpointAuthMethod};
+
 mod handlers;
 mod router;
 mod session;
 mod user;
 use crypto::KeyManager;
-
-use crate::client::{Client, InMemoryClientRepository, TokenEndpointAuthMethod};
 
 #[tokio::main]
 async fn main() {
@@ -45,6 +46,16 @@ async fn main() {
     let config = Arc::new(
         ProviderConfig::new("http://127.0.0.1:8080").expect("provider configuration must be valid"),
     );
+
+    let provider = Arc::new(OidcProvider::new(
+        (*config).clone(),
+        client_repository.clone(),
+        auth_code_store.clone(),
+        key_manager.clone(),
+        user_store.clone(),
+        Arc::new(InMemoryInteractionStore::new()),
+    ));
+
     println!("Listening on address: {}", addr);
 
     loop {
@@ -57,6 +68,7 @@ async fn main() {
         let user_store = Arc::clone(&user_store);
         let session_store = Arc::clone(&session_store);
         let config = Arc::clone(&config);
+        let provider = Arc::clone(&provider);
         tokio::spawn(async move {
             if let Err(err) = http1::Builder::new()
                 .serve_connection(
@@ -64,6 +76,7 @@ async fn main() {
                     service_fn(move |request| {
                         router::handle_request(
                             request,
+                            Arc::clone(&provider),
                             Arc::clone(&key_manager),
                             Arc::clone(&client_repository),
                             Arc::clone(&auth_code_store),
