@@ -6,27 +6,15 @@ use hyper::{Request, Response, body::Bytes};
 use tokio::sync::Mutex;
 
 use crate::OidcProvider;
-use crate::auth_code::AuthorizationCodeStore;
-use crate::client::ClientRepository;
-use crate::config::ProviderConfig;
-use crate::crypto::KeyManager;
 use crate::session::SessionStore;
 use crate::user::UserStore;
 
-pub async fn handle_request<R, S>(
+pub async fn handle_request(
     request: Request<impl hyper::body::Body>,
     provider: Arc<OidcProvider>,
-    key_manager: Arc<KeyManager>,
-    client_repository: Arc<R>,
-    auth_code_store: Arc<S>,
     user_store: Arc<UserStore>,
     session_store: Arc<Mutex<SessionStore>>,
-    config: Arc<ProviderConfig>,
-) -> Result<Response<Full<Bytes>>, Infallible>
-where
-    R: ClientRepository,
-    S: AuthorizationCodeStore,
-{
+) -> Result<Response<Full<Bytes>>, Infallible> {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
 
@@ -55,11 +43,9 @@ where
         (&hyper::Method::GET, "/authorize") => {
             crate::handlers::authorize::handle(
                 request,
-                Arc::clone(&client_repository),
-                Arc::clone(&auth_code_store),
+                &provider,
                 Arc::clone(&user_store),
                 Arc::clone(&session_store),
-                Arc::clone(&config),
             )
             .await
         }
@@ -173,12 +159,8 @@ mod tests {
             handle_request(
                 request,
                 Arc::clone(&self.provider),
-                Arc::clone(&self.key_manager),
-                Arc::clone(&self.client_repository),
-                Arc::clone(&self.auth_code_store),
                 Arc::clone(&self.user_store),
                 Arc::clone(&self.session_store),
-                Arc::clone(&self.config),
             )
             .await
             .unwrap()

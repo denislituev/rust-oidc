@@ -77,12 +77,8 @@ async fn main() {
                         router::handle_request(
                             request,
                             Arc::clone(&provider),
-                            Arc::clone(&key_manager),
-                            Arc::clone(&client_repository),
-                            Arc::clone(&auth_code_store),
                             Arc::clone(&user_store),
                             Arc::clone(&session_store),
-                            Arc::clone(&config),
                         )
                     }),
                 )
