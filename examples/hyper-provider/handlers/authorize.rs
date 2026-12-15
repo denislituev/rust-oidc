@@ -300,20 +300,51 @@ pub async fn handle(
             }
         };
 
-        if let Some(decision) = decision {
-            if !matches!(context.kind(), crate::interaction::InteractionKind::Consent) {
+        let decision = match interaction_decision(query) {
+            Ok(decision) => decision,
+            Err(()) => {
                 return Ok(Response::builder()
                     .status(400)
                     .body(Full::new(Bytes::from("Invalid interaction decision")))
                     .unwrap());
             }
+        };
 
-            if decision == "deny" {
-                return authorization_error_redirect(
-                    &authorize_request.redirect_uri,
-                    "access_denied",
-                    authorize_request.state.as_deref(),
-                );
+        match context.kind() {
+            crate::interaction::InteractionKind::Consent => {
+                match decision.as_deref() {
+                    Some("accept") => {
+                        // Continue authorization after explicit user consent.
+                    }
+                    Some("deny") => {
+                        return authorization_error_redirect(
+                            &authorize_request.redirect_uri,
+                            "access_denied",
+                            authorize_request.state.as_deref(),
+                        );
+                    }
+                    _ => {
+                        return Ok(Response::builder()
+                            .status(400)
+                            .body(Full::new(Bytes::from(
+                                "Explicit consent decision is required",
+                            )))
+                            .unwrap());
+                    }
+                }
+            }
+
+            crate::interaction::InteractionKind::Login
+            | crate::interaction::InteractionKind::Reauthenticate
+            | crate::interaction::InteractionKind::SelectAccount => {
+                if decision.is_some() {
+                    return Ok(Response::builder()
+                        .status(400)
+                        .body(Full::new(Bytes::from(
+                            "Interaction decision is not valid for this interaction",
+                        )))
+                        .unwrap());
+                }
             }
         }
 

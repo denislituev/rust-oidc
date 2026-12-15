@@ -372,7 +372,12 @@ impl OidcProvider {
 
         let completed = progress.complete_interaction(&kind);
 
-        if !completed && !progress.is_complete() {
+        let is_authentication_prerequisite = matches!(
+            kind,
+            InteractionKind::Login | InteractionKind::Reauthenticate
+        );
+
+        if !completed && !progress.is_complete() && !is_authentication_prerequisite {
             return Err(AuthorizationCompletionError::UnexpectedInteraction);
         }
 
