@@ -65,7 +65,7 @@ impl SigningKeyProvider for KeyManager {
     }
 }
 
-#[cfg(all(test, feature = "server"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use rsa::pkcs1v15::{Signature, VerifyingKey};

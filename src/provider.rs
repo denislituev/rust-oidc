@@ -392,6 +392,19 @@ impl OidcProvider {
         Ok(AuthorizationOutcome::Redirect(redirect))
     }
 
+    /// Denies an authorization request and returns an error redirect.
+    ///
+    /// The redirect URI and state are taken from the validated authorization
+    /// request stored in the interaction context.
+    pub fn deny_interaction(
+        &self,
+        context: InteractionContext,
+    ) -> Result<AuthorizationRedirect, AuthorizationCompletionError> {
+        let (_, progress) = context.into_parts();
+
+        self.authorization_error_redirect(progress.request(), "access_denied")
+    }
+
     pub async fn exchange_token(
         &self,
         request: &TokenRequest,
@@ -532,6 +545,29 @@ impl OidcProvider {
             url: redirect_url.into(),
         })
     }
+
+    fn authorization_error_redirect(
+        &self,
+        request: &ValidatedAuthorizeRequest,
+        error: &str,
+    ) -> Result<AuthorizationRedirect, AuthorizationCompletionError> {
+        let mut redirect_url = Url::parse(request.redirect_uri())
+            .map_err(AuthorizationCompletionError::InvalidRedirectUri)?;
+
+        {
+            let mut query = redirect_url.query_pairs_mut();
+
+            query.append_pair("error", error);
+
+            if let Some(state) = request.state() {
+                query.append_pair("state", state);
+            }
+        }
+
+        Ok(AuthorizationRedirect {
+            url: redirect_url.into(),
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -637,7 +673,10 @@ mod tests {
     fn test_client() -> Client {
         Client {
             client_id: "client-a".to_string(),
-            redirect_uris: vec!["https://client.example/callback".to_string()],
+            redirect_uris: vec![
+                "https://client.example/callback".to_string(),
+                "https://client.example/callback?tenant=example".to_string(),
+            ],
             grant_types: vec!["authorization_code".to_string()],
             scopes: vec!["openid".to_string(), "profile".to_string()],
             token_endpoint_auth_method: TokenEndpointAuthMethod::None,
@@ -928,6 +967,133 @@ mod tests {
             result,
             Err(crate::provider::AuthorizationCompletionError::InteractionRequired)
         ));
+    }
+
+    #[tokio::test]
+    async fn denying_interaction_returns_access_denied_redirect() {
+        use url::Url;
+
+        let provider = provider();
+
+        let mut request = authorize_request("client-a");
+        request.prompt = Some("consent".to_string());
+
+        let validated = provider
+            .validate_authorize_request(&request)
+            .await
+            .expect("authorization request should validate");
+
+        let required = provider
+            .begin_interaction(validated, InteractionKind::Consent, 100)
+            .await
+            .expect("consent interaction should start");
+
+        let context = provider
+            .resume_interaction(required.id.as_str(), &required.browser_binding, 101)
+            .await
+            .expect("interaction store should work")
+            .expect("interaction should exist");
+
+        let redirect = provider
+            .deny_interaction(context)
+            .expect("denial redirect should be created");
+
+        let redirect_url = Url::parse(redirect.url()).expect("redirect URL should be valid");
+
+        let query: std::collections::HashMap<_, _> =
+            redirect_url.query_pairs().into_owned().collect();
+
+        assert_eq!(
+            query.get("error").map(String::as_str),
+            Some("access_denied")
+        );
+        assert_eq!(query.get("state").map(String::as_str), Some("state-value"));
+        assert!(!query.contains_key("code"));
+    }
+
+    #[tokio::test]
+    async fn denying_interaction_omits_state_when_not_requested() {
+        use url::Url;
+
+        let provider = provider();
+
+        let mut request = authorize_request("client-a");
+        request.state = None;
+        request.prompt = Some("consent".to_string());
+
+        let validated = provider
+            .validate_authorize_request(&request)
+            .await
+            .expect("authorization request should validate");
+
+        let required = provider
+            .begin_interaction(validated, InteractionKind::Consent, 100)
+            .await
+            .expect("consent interaction should start");
+
+        let context = provider
+            .resume_interaction(required.id.as_str(), &required.browser_binding, 101)
+            .await
+            .unwrap()
+            .expect("interaction should exist");
+
+        let redirect = provider
+            .deny_interaction(context)
+            .expect("denial redirect should be created");
+
+        let redirect_url = Url::parse(redirect.url()).unwrap();
+
+        let query: std::collections::HashMap<_, _> =
+            redirect_url.query_pairs().into_owned().collect();
+
+        assert_eq!(
+            query.get("error").map(String::as_str),
+            Some("access_denied")
+        );
+        assert!(!query.contains_key("state"));
+    }
+
+    #[tokio::test]
+    async fn denial_redirect_preserves_existing_redirect_uri_query() {
+        use url::Url;
+
+        let provider = provider();
+
+        let mut request = authorize_request("client-a");
+        request.redirect_uri = "https://client.example/callback?tenant=example".to_string();
+        request.prompt = Some("consent".to_string());
+
+        let validated = provider
+            .validate_authorize_request(&request)
+            .await
+            .expect("authorization request should validate");
+
+        let required = provider
+            .begin_interaction(validated, InteractionKind::Consent, 100)
+            .await
+            .expect("consent interaction should start");
+
+        let context = provider
+            .resume_interaction(required.id.as_str(), &required.browser_binding, 101)
+            .await
+            .unwrap()
+            .expect("interaction should exist");
+
+        let redirect = provider
+            .deny_interaction(context)
+            .expect("denial redirect should be created");
+
+        let redirect_url = Url::parse(redirect.url()).unwrap();
+
+        let query: std::collections::HashMap<_, _> =
+            redirect_url.query_pairs().into_owned().collect();
+
+        assert_eq!(query.get("tenant").map(String::as_str), Some("example"));
+        assert_eq!(
+            query.get("error").map(String::as_str),
+            Some("access_denied")
+        );
+        assert_eq!(query.get("state").map(String::as_str), Some("state-value"));
     }
 
     #[test]

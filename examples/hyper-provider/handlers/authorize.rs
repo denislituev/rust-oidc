@@ -311,42 +311,53 @@ pub async fn handle(
             }
         };
 
-        match context.kind() {
-            crate::interaction::InteractionKind::Consent => {
-                match decision.as_deref() {
-                    Some("accept") => {
-                        // Continue authorization after explicit user consent.
-                    }
-                    Some("deny") => {
-                        return authorization_error_redirect(
-                            &authorize_request.redirect_uri,
-                            "access_denied",
-                            authorize_request.state.as_deref(),
-                        );
-                    }
-                    _ => {
-                        return Ok(Response::builder()
-                            .status(400)
-                            .body(Full::new(Bytes::from(
-                                "Explicit consent decision is required",
-                            )))
-                            .unwrap());
-                    }
+        if matches!(context.kind(), crate::interaction::InteractionKind::Consent) {
+            match decision.as_deref() {
+                Some("accept") => {
+                    // Continue authorization after explicit user consent.
                 }
-            }
 
-            crate::interaction::InteractionKind::Login
-            | crate::interaction::InteractionKind::Reauthenticate
-            | crate::interaction::InteractionKind::SelectAccount => {
-                if decision.is_some() {
+                Some("deny") => {
+                    let redirect = match provider.deny_interaction(context) {
+                        Ok(redirect) => redirect,
+
+                        Err(error) => {
+                            eprintln!("Could not deny authorization: {error:?}");
+
+                            return Ok(Response::builder()
+                                .status(500)
+                                .body(Full::new(Bytes::from("Could not deny authorization")))
+                                .unwrap());
+                        }
+                    };
+
+                    return Ok(Response::builder()
+                        .status(302)
+                        .header(hyper::header::LOCATION, redirect.url())
+                        .header(
+                            hyper::header::SET_COOKIE,
+                            "oidc_interaction_binding=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
+                        )
+                        .body(Full::new(Bytes::new()))
+                        .unwrap());
+                }
+
+                _ => {
                     return Ok(Response::builder()
                         .status(400)
                         .body(Full::new(Bytes::from(
-                            "Interaction decision is not valid for this interaction",
+                            "Explicit consent decision is required",
                         )))
                         .unwrap());
                 }
             }
+        } else if decision.is_some() {
+            return Ok(Response::builder()
+                .status(400)
+                .body(Full::new(Bytes::from(
+                    "Interaction decision is not valid for this interaction",
+                )))
+                .unwrap());
         }
 
         // The user must have an authenticated application session.
