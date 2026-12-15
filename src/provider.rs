@@ -241,18 +241,27 @@ impl OidcProvider {
         &self,
         request: &AuthorizeRequest,
     ) -> Result<ValidatedAuthorizeRequest, AuthorizeError> {
-        // 1. Validate the request itself.
-        let validated = authorize::validate(request).map_err(AuthorizeError::InvalidRequest)?;
-
-        // 2. Load the registered client.
+        // 1. Load the registered client.
         let client = self
             .clients
-            .get(&validated.client_id)
+            .get(&request.client_id)
             .await
             .map_err(AuthorizeError::ClientRepository)?
             .ok_or(AuthorizeError::ClientNotFound)?;
 
-        // 3. Validate client registration and permissions.
+        // 2. Verify the redirect URI before processing other request parameters.
+        if !client
+            .redirect_uris
+            .iter()
+            .any(|uri| uri == &request.redirect_uri)
+        {
+            return Err(AuthorizeError::InvalidRedirectUri);
+        }
+
+        // 3. Validate the authorization request.
+        let validated = authorize::validate(request).map_err(AuthorizeError::InvalidRequest)?;
+
+        // 4. Validate the client's grant types and allowed scopes.
         authorize::validate_for_client(&validated, &client)
             .map_err(AuthorizeError::InvalidRequest)?;
 
@@ -523,6 +532,7 @@ impl OidcProvider {
 #[derive(Debug)]
 pub enum AuthorizeError {
     InvalidRequest(AuthorizationError),
+    InvalidRedirectUri,
     ClientNotFound,
     ClientRepository(crate::BoxError),
 }
@@ -533,6 +543,7 @@ impl fmt::Display for AuthorizeError {
             Self::InvalidRequest(error) => {
                 write!(f, "authorization request rejected: {}", error.oauth_code())
             }
+            Self::InvalidRedirectUri => f.write_str("redirect URI is not registered"),
             Self::ClientNotFound => f.write_str("client not found"),
             Self::ClientRepository(error) => {
                 write!(f, "client repository error: {error}")
@@ -546,7 +557,7 @@ impl std::error::Error for AuthorizeError {
         match self {
             Self::InvalidRequest(error) => Some(error),
             Self::ClientRepository(error) => Some(error.as_ref()),
-            Self::ClientNotFound => None,
+            Self::InvalidRedirectUri | Self::ClientNotFound => None,
         }
     }
 }
@@ -843,6 +854,37 @@ mod tests {
 
         assert!(redirect.url().contains("code="));
         assert!(redirect.url().contains("state=state-value"));
+    }
+
+    #[tokio::test]
+    async fn rejects_authorization_request_with_unregistered_redirect_uri() {
+        let provider = provider();
+
+        let mut request = authorize_request("client-a");
+        request.redirect_uri = "https://attacker.example/callback".to_string();
+
+        let error = provider
+            .validate_authorize_request(&request)
+            .await
+            .expect_err("unregistered redirect URI should be rejected");
+
+        assert!(matches!(error, super::AuthorizeError::InvalidRedirectUri));
+    }
+
+    #[tokio::test]
+    async fn validates_redirect_uri_before_other_authorization_parameters() {
+        let provider = provider();
+
+        let mut request = authorize_request("client-a");
+        request.redirect_uri = "https://attacker.example/callback".to_string();
+        request.response_type = "invalid".to_string();
+
+        let error = provider
+            .validate_authorize_request(&request)
+            .await
+            .expect_err("unregistered redirect URI should be rejected first");
+
+        assert!(matches!(error, super::AuthorizeError::InvalidRedirectUri));
     }
 
     #[tokio::test]
