@@ -71,6 +71,16 @@ impl AuthorizationProgress {
     }
 
     pub(crate) fn can_start_with(&self, kind: &InteractionKind) -> bool {
+        // Authentication is a prerequisite for other interactions.
+        // The host application may require login even when the OIDC request
+        // explicitly asks for consent or account selection.
+        if matches!(
+            kind,
+            InteractionKind::Login | InteractionKind::Reauthenticate
+        ) {
+            return true;
+        }
+
         let unmet = self.unmet_prompts();
 
         // Without explicit prompt requirements, the host may request
@@ -520,5 +530,47 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(InteractionStoreError { .. })));
+    }
+
+    #[test]
+    fn allows_login_before_consent_when_user_is_not_authenticated() {
+        use crate::authorize::Prompt;
+
+        let mut request = validated_authorize_request();
+        request.prompts = vec![Prompt::Consent];
+
+        let progress = AuthorizationProgress::new(request);
+
+        assert!(progress.can_start_with(&InteractionKind::Login));
+        assert!(progress.can_continue_with(&InteractionKind::Consent));
+    }
+
+    #[test]
+    fn allows_login_before_account_selection_when_user_is_not_authenticated() {
+        use crate::authorize::Prompt;
+
+        let mut request = validated_authorize_request();
+        request.prompts = vec![Prompt::SelectAccount];
+
+        let progress = AuthorizationProgress::new(request);
+
+        assert!(progress.can_start_with(&InteractionKind::Login));
+        assert!(progress.can_continue_with(&InteractionKind::SelectAccount));
+    }
+
+    #[test]
+    fn login_does_not_complete_a_consent_prompt() {
+        use crate::authorize::Prompt;
+
+        let mut request = validated_authorize_request();
+        request.prompts = vec![Prompt::Consent];
+
+        let mut progress = AuthorizationProgress::new(request);
+
+        assert!(!progress.complete_interaction(&InteractionKind::Login));
+        assert!(!progress.is_complete());
+
+        assert!(progress.complete_interaction(&InteractionKind::Consent));
+        assert!(progress.is_complete());
     }
 }

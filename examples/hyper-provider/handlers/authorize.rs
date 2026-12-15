@@ -11,7 +11,35 @@ use crate::token;
 use crate::user::UserStore;
 use crate::{AuthorizeError, OidcProvider};
 
-pub fn login_redirect(return_to: &str) -> Result<Response<Full<Bytes>>, Infallible> {
+fn parse_interaction_binding(cookie_header: &str) -> Option<String> {
+    cookie_header.split(';').map(str::trim).find_map(|cookie| {
+        let (name, value) = cookie.split_once('=')?;
+
+        if name == "oidc_interaction_binding" && !value.is_empty() {
+            Some(value.to_string())
+        } else {
+            None
+        }
+    })
+}
+
+fn interaction_id_from_query(query: &str) -> Option<String> {
+    let mut values =
+        url::form_urlencoded::parse(query.as_bytes()).filter(|(key, _)| key == "interaction_id");
+
+    let (_, value) = values.next()?;
+
+    if values.next().is_some() || value.is_empty() {
+        return None;
+    }
+
+    Some(value.into_owned())
+}
+
+pub fn login_redirect(
+    return_to: &str,
+    browser_binding: &str,
+) -> Result<Response<Full<Bytes>>, Infallible> {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     query.append_pair("return_to", return_to);
 
@@ -20,6 +48,13 @@ pub fn login_redirect(return_to: &str) -> Result<Response<Full<Bytes>>, Infallib
         .header(
             hyper::header::LOCATION,
             format!("/login?{}", query.finish()),
+        )
+        .header(
+            hyper::header::SET_COOKIE,
+            format!(
+                "oidc_interaction_binding={}; HttpOnly; SameSite=Lax; Path=/",
+                browser_binding
+            ),
         )
         .body(Full::new(Bytes::new()))
         .unwrap())
@@ -68,6 +103,8 @@ pub async fn handle(
     user_store: Arc<UserStore>,
     session_store: Arc<Mutex<SessionStore>>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
+    // 1. Parse authorization request.
+
     let Some(query) = request.uri().query() else {
         return Ok(Response::builder()
             .status(400)
@@ -86,6 +123,8 @@ pub async fn handle(
                 .unwrap());
         }
     };
+
+    // 2. Validate authorization request.
 
     let validated_request = match provider
         .validate_authorize_request(&authorize_request)
@@ -120,44 +159,7 @@ pub async fn handle(
         }
     };
 
-    let redirect_to = request
-        .uri()
-        .path_and_query()
-        .map(|value| value.as_str())
-        .unwrap_or("/authorize");
-
-    let session_id = request
-        .headers()
-        .get(hyper::header::COOKIE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|cookie| session::parse_session_id(cookie));
-
-    let Some(session_id) = session_id else {
-        return login_redirect(redirect_to);
-    };
-
-    let user_id = {
-        let store = session_store.lock().await;
-        store.get_user_id(&session_id)
-    };
-
-    let Some(user_id) = user_id else {
-        return login_redirect(redirect_to);
-    };
-
-    let Some(user) = user_store.get(&user_id) else {
-        return login_redirect(redirect_to);
-    };
-
-    // Explicit interaction prompts are handled in a subsequent step.
-    if validated_request.requires_interaction() {
-        return Ok(Response::builder()
-            .status(501)
-            .body(Full::new(Bytes::from(
-                "Explicit authorization interactions are not implemented in this example yet",
-            )))
-            .unwrap());
-    }
+    // 3. Get current timestamp.
 
     let now = match token::current_timestamp() {
         Ok(timestamp) => timestamp,
@@ -171,25 +173,187 @@ pub async fn handle(
         }
     };
 
-    let redirect = match provider
-        .complete_authorization(&validated_request, &user.id, now)
+    // 4. Check whether this is a resumed interaction.
+
+    if let Some(interaction_id) = interaction_id_from_query(query) {
+        let binding = request
+            .headers()
+            .get(hyper::header::COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_interaction_binding);
+
+        let Some(binding) = binding else {
+            return Ok(Response::builder()
+                .status(400)
+                .body(Full::new(Bytes::from("Missing interaction binding")))
+                .unwrap());
+        };
+
+        let context = match provider
+            .resume_interaction(&interaction_id, &binding, now)
+            .await
+        {
+            Ok(Some(context)) => context,
+
+            Ok(None) => {
+                return Ok(Response::builder()
+                    .status(400)
+                    .body(Full::new(Bytes::from("Interaction expired or invalid")))
+                    .unwrap());
+            }
+
+            Err(error) => {
+                eprintln!("Could not resume interaction: {error}");
+
+                return Ok(Response::builder()
+                    .status(500)
+                    .body(Full::new(Bytes::from("Could not resume interaction")))
+                    .unwrap());
+            }
+        };
+
+        // The user must have an authenticated application session.
+
+        let session_id = request
+            .headers()
+            .get(hyper::header::COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(session::parse_session_id);
+
+        let Some(session_id) = session_id else {
+            return Ok(Response::builder()
+                .status(401)
+                .body(Full::new(Bytes::from("Authentication required")))
+                .unwrap());
+        };
+
+        let user_id = {
+            let store = session_store.lock().await;
+            store.get_user_id(&session_id)
+        };
+
+        let Some(user_id) = user_id else {
+            return Ok(Response::builder()
+                .status(401)
+                .body(Full::new(Bytes::from("Authentication required")))
+                .unwrap());
+        };
+
+        let Some(user) = user_store.get(&user_id) else {
+            return Ok(Response::builder()
+                .status(401)
+                .body(Full::new(Bytes::from("Authentication required")))
+                .unwrap());
+        };
+
+        // Complete the interaction and issue the authorization response.
+
+        return match provider.complete_interaction(context, &user.id, now).await {
+            Ok(crate::AuthorizationOutcome::Redirect(redirect)) => Ok(Response::builder()
+                .status(302)
+                .header(hyper::header::LOCATION, redirect.url())
+                .header(
+                    hyper::header::SET_COOKIE,
+                    "oidc_interaction_binding=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
+                )
+                .body(Full::new(Bytes::new()))
+                .unwrap()),
+
+            Ok(crate::AuthorizationOutcome::InteractionRequired(_)) => Ok(Response::builder()
+                .status(501)
+                .body(Full::new(Bytes::from("Additional interaction is required")))
+                .unwrap()),
+
+            Err(error) => {
+                eprintln!("Could not complete interaction: {error}");
+
+                Ok(Response::builder()
+                    .status(500)
+                    .body(Full::new(Bytes::from("Could not complete interaction")))
+                    .unwrap())
+            }
+        };
+    }
+
+    // 5. This is a new authorization request.
+    // Check whether the user already has an authenticated session.
+
+    let session_id = request
+        .headers()
+        .get(hyper::header::COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|cookie| session::parse_session_id(cookie));
+
+    let user_id = if let Some(session_id) = session_id {
+        let store = session_store.lock().await;
+        store.get_user_id(&session_id)
+    } else {
+        None
+    };
+
+    let user = user_id.and_then(|id| user_store.get(&id));
+
+    // 6. If the user is authenticated, complete authorization directly.
+
+    if let Some(user) = user {
+        let redirect = match provider
+            .complete_authorization(&validated_request, &user.id, now)
+            .await
+        {
+            Ok(redirect) => redirect,
+
+            Err(error) => {
+                eprintln!("Could not complete authorization: {error}");
+
+                return Ok(Response::builder()
+                    .status(500)
+                    .body(Full::new(Bytes::from("Could not complete authorization")))
+                    .unwrap());
+            }
+        };
+
+        return Ok(Response::builder()
+            .status(302)
+            .header(hyper::header::LOCATION, redirect.url())
+            .body(Full::new(Bytes::new()))
+            .unwrap());
+    }
+
+    // 7. Otherwise, start a login interaction.
+
+    let required = match provider
+        .begin_interaction(
+            validated_request,
+            crate::interaction::InteractionKind::Login,
+            now,
+        )
         .await
     {
-        Ok(redirect) => redirect,
+        Ok(required) => required,
 
         Err(error) => {
-            eprintln!("Could not complete authorization: {error}");
-
-            return Ok(Response::builder()
-                .status(500)
-                .body(Full::new(Bytes::from("Could not complete authorization")))
-                .unwrap());
+            return authorization_error_redirect(
+                &authorize_request.redirect_uri,
+                error.oauth_code(),
+                authorize_request.state.as_deref(),
+            );
         }
     };
 
-    Ok(Response::builder()
-        .status(302)
-        .header(hyper::header::LOCATION, redirect.url())
-        .body(Full::new(Bytes::new()))
-        .unwrap())
+    // Preserve the original authorization parameters.
+    // Add interaction_id so we can resume this interaction after login.
+
+    let mut return_to = url::form_urlencoded::Serializer::new(String::new());
+
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        if key != "interaction_id" {
+            return_to.append_pair(&key, &value);
+        }
+    }
+
+    return_to.append_pair("interaction_id", required.id.as_str());
+
+    let return_to = format!("{}?{}", request.uri().path(), return_to.finish());
+
+    login_redirect(&return_to, &required.browser_binding)
 }
