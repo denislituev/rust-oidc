@@ -23,17 +23,19 @@ fn parse_interaction_binding(cookie_header: &str) -> Option<String> {
     })
 }
 
-fn interaction_id_from_query(query: &str) -> Option<String> {
+fn interaction_id_from_query(query: &str) -> Result<Option<String>, ()> {
     let mut values =
         url::form_urlencoded::parse(query.as_bytes()).filter(|(key, _)| key == "interaction_id");
 
-    let (_, value) = values.next()?;
+    let Some((_, value)) = values.next() else {
+        return Ok(None);
+    };
 
     if values.next().is_some() || value.is_empty() {
-        return None;
+        return Err(());
     }
 
-    Some(value.into_owned())
+    Ok(Some(value.into_owned()))
 }
 
 pub fn login_redirect(
@@ -251,7 +253,17 @@ pub async fn handle(
 
     // 4. Check whether this is a resumed interaction.
 
-    if let Some(interaction_id) = interaction_id_from_query(query) {
+    let interaction_id = match interaction_id_from_query(query) {
+        Ok(interaction_id) => interaction_id,
+        Err(()) => {
+            return Ok(Response::builder()
+                .status(400)
+                .body(Full::new(Bytes::from("Invalid interaction ID")))
+                .unwrap());
+        }
+    };
+
+    if let Some(interaction_id) = interaction_id {
         let binding = request
             .headers()
             .get(hyper::header::COOKIE)
@@ -289,17 +301,6 @@ pub async fn handle(
         };
 
         // Check whether the user accepted or denied consent.
-
-        let decision = match interaction_decision(query) {
-            Ok(decision) => decision,
-            Err(()) => {
-                return Ok(Response::builder()
-                    .status(400)
-                    .body(Full::new(Bytes::from("Invalid interaction decision")))
-                    .unwrap());
-            }
-        };
-
         let decision = match interaction_decision(query) {
             Ok(decision) => decision,
             Err(()) => {
@@ -541,4 +542,32 @@ pub async fn handle(
         .header(hyper::header::LOCATION, redirect.url())
         .body(Full::new(Bytes::new()))
         .unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::interaction_id_from_query;
+
+    #[test]
+    fn interaction_id_returns_none_when_parameter_is_missing() {
+        assert_eq!(interaction_id_from_query("client_id=client-a"), Ok(None));
+    }
+
+    #[test]
+    fn interaction_id_returns_value_when_parameter_is_present() {
+        assert_eq!(
+            interaction_id_from_query("interaction_id=abc"),
+            Ok(Some("abc".to_owned()))
+        );
+    }
+
+    #[test]
+    fn interaction_id_rejects_empty_value() {
+        assert!(interaction_id_from_query("interaction_id=").is_err());
+    }
+
+    #[test]
+    fn interaction_id_rejects_duplicate_parameters() {
+        assert!(interaction_id_from_query("interaction_id=abc&interaction_id=def").is_err());
+    }
 }
