@@ -34,6 +34,8 @@ pub async fn handle_request(
             )
             .await
         }
+        (&hyper::Method::GET, "/consent") => crate::handlers::consent::form(request).await,
+        (&hyper::Method::POST, "/consent") => crate::handlers::consent::handle(request).await,
         (&hyper::Method::POST, "/token") => {
             crate::handlers::token::handle(request, &provider).await
         }

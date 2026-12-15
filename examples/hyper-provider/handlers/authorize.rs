@@ -60,6 +60,82 @@ pub fn login_redirect(
         .unwrap())
 }
 
+fn interaction_path(kind: &crate::interaction::InteractionKind) -> Option<&'static str> {
+    match kind {
+        crate::interaction::InteractionKind::Login
+        | crate::interaction::InteractionKind::Reauthenticate => Some("/login"),
+        crate::interaction::InteractionKind::Consent => Some("/consent"),
+        crate::interaction::InteractionKind::SelectAccount => None,
+    }
+}
+
+fn interaction_decision(query: &str) -> Result<Option<String>, ()> {
+    let mut values = url::form_urlencoded::parse(query.as_bytes())
+        .filter(|(key, _)| key == "interaction_decision");
+
+    let Some((_, value)) = values.next() else {
+        return Ok(None);
+    };
+
+    if values.next().is_some() || !matches!(value.as_ref(), "accept" | "deny") {
+        return Err(());
+    }
+
+    Ok(Some(value.into_owned()))
+}
+
+fn return_to_with_interaction(query: &str, interaction_id: &str) -> String {
+    let mut params = url::form_urlencoded::Serializer::new(String::new());
+
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        if key != "interaction_id" && key != "interaction_decision" {
+            params.append_pair(&key, &value);
+        }
+    }
+
+    params.append_pair("interaction_id", interaction_id);
+
+    format!("/authorize?{}", params.finish())
+}
+
+fn next_interaction_kind(
+    progress: &crate::interaction::AuthorizationProgress,
+) -> Option<crate::interaction::InteractionKind> {
+    use crate::authorize::Prompt;
+    use crate::interaction::InteractionKind;
+
+    match progress.unmet_prompts().first()? {
+        Prompt::Login => Some(InteractionKind::Reauthenticate),
+        Prompt::Consent => Some(InteractionKind::Consent),
+        Prompt::SelectAccount | Prompt::None => None,
+    }
+}
+
+pub fn interaction_redirect(
+    path: &str,
+    return_to: &str,
+    browser_binding: &str,
+) -> Result<Response<Full<Bytes>>, Infallible> {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("return_to", return_to);
+
+    Ok(Response::builder()
+        .status(302)
+        .header(
+            hyper::header::LOCATION,
+            format!("{path}?{}", query.finish()),
+        )
+        .header(
+            hyper::header::SET_COOKIE,
+            format!(
+                "oidc_interaction_binding={}; HttpOnly; SameSite=Lax; Path=/",
+                browser_binding
+            ),
+        )
+        .body(Full::new(Bytes::new()))
+        .unwrap())
+}
+
 pub(crate) fn redirect_with_params(
     redirect_uri: &str,
     params: &[(&str, &str)],
@@ -212,6 +288,35 @@ pub async fn handle(
             }
         };
 
+        // Check whether the user accepted or denied consent.
+
+        let decision = match interaction_decision(query) {
+            Ok(decision) => decision,
+            Err(()) => {
+                return Ok(Response::builder()
+                    .status(400)
+                    .body(Full::new(Bytes::from("Invalid interaction decision")))
+                    .unwrap());
+            }
+        };
+
+        if let Some(decision) = decision {
+            if !matches!(context.kind(), crate::interaction::InteractionKind::Consent) {
+                return Ok(Response::builder()
+                    .status(400)
+                    .body(Full::new(Bytes::from("Invalid interaction decision")))
+                    .unwrap());
+            }
+
+            if decision == "deny" {
+                return authorization_error_redirect(
+                    &authorize_request.redirect_uri,
+                    "access_denied",
+                    authorize_request.state.as_deref(),
+                );
+            }
+        }
+
         // The user must have an authenticated application session.
 
         let session_id = request
@@ -259,10 +364,39 @@ pub async fn handle(
                 .body(Full::new(Bytes::new()))
                 .unwrap()),
 
-            Ok(crate::AuthorizationOutcome::InteractionRequired(_)) => Ok(Response::builder()
-                .status(501)
-                .body(Full::new(Bytes::from("Additional interaction is required")))
-                .unwrap()),
+            Ok(crate::AuthorizationOutcome::InteractionRequired(progress)) => {
+                let Some(kind) = next_interaction_kind(&progress) else {
+                    return Ok(Response::builder()
+                        .status(501)
+                        .body(Full::new(Bytes::from(
+                            "Account selection interaction is not implemented in this example",
+                        )))
+                        .unwrap());
+                };
+
+                let Some(path) = interaction_path(&kind) else {
+                    return Ok(Response::builder()
+                        .status(501)
+                        .body(Full::new(Bytes::from("Interaction is not implemented")))
+                        .unwrap());
+                };
+
+                let required = match provider.begin_next_interaction(progress, kind, now).await {
+                    Ok(required) => required,
+                    Err(error) => {
+                        eprintln!("Could not begin next interaction: {error}");
+
+                        return Ok(Response::builder()
+                            .status(500)
+                            .body(Full::new(Bytes::from("Could not begin next interaction")))
+                            .unwrap());
+                    }
+                };
+
+                let return_to = return_to_with_interaction(query, required.id.as_str());
+
+                interaction_redirect(path, &return_to, &required.browser_binding)
+            }
 
             Err(error) => {
                 eprintln!("Could not complete interaction: {error}");
@@ -293,67 +427,87 @@ pub async fn handle(
 
     let user = user_id.and_then(|id| user_store.get(&id));
 
-    // 6. If the user is authenticated, complete authorization directly.
+    // 6. Determine whether an interaction is required.
 
-    if let Some(user) = user {
-        let redirect = match provider
-            .complete_authorization(&validated_request, &user.id, now)
-            .await
-        {
-            Ok(redirect) => redirect,
+    use crate::authorize::Prompt;
+    use crate::interaction::InteractionKind;
 
-            Err(error) => {
-                eprintln!("Could not complete authorization: {error}");
+    let initial_kind = if user.is_none() {
+        // Authentication is a prerequisite for consent and account selection.
+        Some(InteractionKind::Login)
+    } else {
+        validated_request
+            .prompts()
+            .iter()
+            .find_map(|prompt| match prompt {
+                Prompt::Login => Some(InteractionKind::Reauthenticate),
+                Prompt::Consent => Some(InteractionKind::Consent),
+                Prompt::SelectAccount => Some(InteractionKind::SelectAccount),
+                Prompt::None => None,
+            })
+    };
 
+    if let Some(kind) = initial_kind {
+        let path = match interaction_path(&kind) {
+            Some(path) => path,
+            None => {
                 return Ok(Response::builder()
-                    .status(500)
-                    .body(Full::new(Bytes::from("Could not complete authorization")))
+                    .status(501)
+                    .body(Full::new(Bytes::from(
+                        "Account selection interaction is not implemented in this example",
+                    )))
                     .unwrap());
             }
         };
 
-        return Ok(Response::builder()
-            .status(302)
-            .header(hyper::header::LOCATION, redirect.url())
-            .body(Full::new(Bytes::new()))
-            .unwrap());
+        let required = match provider
+            .begin_interaction(validated_request, kind, now)
+            .await
+        {
+            Ok(required) => required,
+            Err(error) => {
+                return authorization_error_redirect(
+                    &authorize_request.redirect_uri,
+                    error.oauth_code(),
+                    authorize_request.state.as_deref(),
+                );
+            }
+        };
+
+        let return_to = return_to_with_interaction(query, required.id.as_str());
+
+        return interaction_redirect(path, &return_to, &required.browser_binding);
     }
 
-    // 7. Otherwise, start a login interaction.
+    // 7. No interaction is required. Issue the authorization response.
 
-    let required = match provider
-        .begin_interaction(
-            validated_request,
-            crate::interaction::InteractionKind::Login,
-            now,
-        )
+    let Some(user) = user else {
+        return Ok(Response::builder()
+            .status(500)
+            .body(Full::new(Bytes::from(
+                "No authenticated user for authorization",
+            )))
+            .unwrap());
+    };
+
+    let redirect = match provider
+        .complete_authorization(&validated_request, &user.id, now)
         .await
     {
-        Ok(required) => required,
-
+        Ok(redirect) => redirect,
         Err(error) => {
-            return authorization_error_redirect(
-                &authorize_request.redirect_uri,
-                error.oauth_code(),
-                authorize_request.state.as_deref(),
-            );
+            eprintln!("Could not complete authorization: {error}");
+
+            return Ok(Response::builder()
+                .status(500)
+                .body(Full::new(Bytes::from("Could not complete authorization")))
+                .unwrap());
         }
     };
 
-    // Preserve the original authorization parameters.
-    // Add interaction_id so we can resume this interaction after login.
-
-    let mut return_to = url::form_urlencoded::Serializer::new(String::new());
-
-    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-        if key != "interaction_id" {
-            return_to.append_pair(&key, &value);
-        }
-    }
-
-    return_to.append_pair("interaction_id", required.id.as_str());
-
-    let return_to = format!("{}?{}", request.uri().path(), return_to.finish());
-
-    login_redirect(&return_to, &required.browser_binding)
+    Ok(Response::builder()
+        .status(302)
+        .header(hyper::header::LOCATION, redirect.url())
+        .body(Full::new(Bytes::new()))
+        .unwrap())
 }
